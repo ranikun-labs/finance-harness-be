@@ -73,6 +73,7 @@ class FinanceGeneralAnalysisExecutionAdapterTests {
                 "assumptions: non-empty array of strings\n" +
                 "nextChecks: non-empty array of strings\n" +
                 "evidenceNote: string\n" +
+                "Write all user-facing string values in Korean. Keep the JSON field names as specified.\n" +
                 "Do not include markdown, trade advice, targets, forecasts, or unsupported facts.\n",
         )
         assertThat(request.context.productReference).isEqualTo("finance")

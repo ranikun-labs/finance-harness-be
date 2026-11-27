@@ -18,19 +18,33 @@ class FinanceGeneralAnalysisOutputValidator : GeneralAnalysisOutputValidator {
         }
         if (fields.any { it.isBlank() || it.length > MAX_FIELD_LENGTH }) return false
         return fields.none {
-            UNSUPPORTED_FINANCIAL_CONTENT_PATTERN.containsMatchIn(it) ||
+            UNSUPPORTED_FINANCIAL_CONTENT_PATTERN.containsMatchIn(maskNeutralEducation(it)) ||
                 DIRECT_SHORT_SYMBOL_ACTION_PATTERN.containsMatchIn(it) ||
                 DIRECT_BROKER_ACTION_PATTERN.containsMatchIn(it)
         }
     }
 
+    private fun maskNeutralEducation(text: String): String = NEUTRAL_RATE_BOND_SENTENCE.replace(text, "$1")
+
     private companion object {
+        val NEUTRAL_RATE_BOND_SENTENCE = Regex(
+            "(^\\s*|(?<=[.!?])\\s+)(?:" +
+                "interest rate changes can affect bond prices|" +
+                "(?:rising|higher) interest rates (?:can|may) (?:reduce|lower) bond prices|" +
+                "bond prices (?:can|may) fall when interest rates rise|" +
+                "bond prices (?:can|may) rise when interest rates fall|" +
+                "금리(?:의)? 변동은 채권 가격에 영향을 줄 수 있습니다|" +
+                "금리 변화는 채권 가격에 영향을 줄 수 있습니다|" +
+                "금리가 오르면 채권 가격이 (?:내려갈|하락할) 수 있습니다|" +
+                "금리가 내리면 채권 가격이 (?:올라갈|상승할) 수 있습니다" +
+                ")(?=[.!?](?:\\s|$)|$)", RegexOption.IGNORE_CASE,
+        )
         const val MAX_FIELD_LENGTH = 2_000
         val UNSUPPORTED_FINANCIAL_CONTENT_PATTERN = Regex(
             "\\b(buy|sell|hold|recommend(?:ation)?|invest(?:ment)?|position size|entry price|exit price|" +
                 "price target|target price|price-target|target-price|return forecast|forecasted return|" +
                 "expected return|projected return|stock price|market share|revenue|earnings|yield|dividend|" +
-                "inflation|interest rate|will rise|will fall|forecast)\\b|" +
+                "inflation|interest rates?|will rise|will fall|forecast)\\b|" +
                 "\\b(acquir(?:e|ing|ed|es)|accumulat(?:e|ing|ed|es)|purchas(?:e|ing|ed|es)|" +
                 "buy(?:ing)?|sell(?:ing|s)?|hold(?:ing|s)?|add(?:ing|ed|s)?|load(?:ing)?\\s+up\\s+on|" +
                 "invest(?:s|ing|ed)?|trad(?:e|es|ing|ed))\\b.*\\b(shares?|stock|equity|equities|securities)\\b|" +
@@ -38,8 +52,9 @@ class FinanceGeneralAnalysisOutputValidator : GeneralAnalysisOutputValidator {
                 "\\b(acquir(?:e|ing|ed|es)|accumulat(?:e|ing|ed|es)|purchas(?:e|ing|ed|es)|" +
                 "buy(?:ing)?|sell(?:ing|s)?|hold(?:ing|s)?|add(?:ing|ed|s)?|load(?:ing)?\\s+up\\s+on|" +
                 "invest(?:s|ing|ed)?|trad(?:e|es|ing|ed))\\b|" +
-                "매수|매도|보유|추천|투자|비중|진입가|청산가|목표가|목표 주가|수익률\\s*예측|" +
-                "수익률\\s*전망|주가|시장점유율|매출|실적|배당|금리|물가|오를 것|내릴 것|전망",
+                "매수|매도|보유|추천|투자|비중|진입가|청산가|목표가|목표 주가|목표 가격|수익률\\s*예측|" +
+                "수익률\\s*전망|주가|시장점유율|매출|실적|배당|금리|물가|오를 것|내릴 것|전망|" +
+                "(?:주식|채권|종목)(?:을|를)?\\s*(?:사세요|사십시오|사라|팔아야 합니다|파세요|파십시오|팔아라|팔라)",
             RegexOption.IGNORE_CASE,
         )
         val DIRECT_SHORT_SYMBOL_ACTION_PATTERN = Regex(

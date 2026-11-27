@@ -47,6 +47,7 @@ class FinanceGeneralAnalysisQueryFormatter {
         appendLine("assumptions: non-empty array of strings")
         appendLine("nextChecks: non-empty array of strings")
         appendLine("evidenceNote: string")
+        appendLine("Write all user-facing string values in Korean. Keep the JSON field names as specified.")
         appendLine("Do not include markdown, trade advice, targets, forecasts, or unsupported facts.")
     }
 

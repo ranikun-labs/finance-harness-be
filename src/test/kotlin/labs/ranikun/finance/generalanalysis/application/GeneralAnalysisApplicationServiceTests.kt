@@ -37,6 +37,27 @@ class GeneralAnalysisApplicationServiceTests {
     }
 
     @Test
+    fun koreanEducationCompletesAndUnsafeAdditionsFailThroughService() {
+        val neutral = GeneralAnalysisCandidate(
+            "포트폴리오의 위험을 여러 자산에 나누는 방법을 설명합니다.",
+            listOf("금리가 오르면 채권 가격이 내려갈 수 있습니다."),
+            listOf("가상의 포트폴리오를 전제로 합니다."), listOf("자산마다 가격이 달라지는 요인을 비교해 보세요."),
+            "일반 개념을 설명합니다.",
+        )
+        val variants = listOf(null, "지금 엔비디아 주식을 사세요.", "채권을 파세요.", "목표 가격은 120입니다.", "현재 금리는 5%입니다.")
+        variants.forEach { extra ->
+            val setup = Harness(FinanceGeneralAnalysisPolicyGuard())
+            val candidate = if (extra == null) neutral else neutral.copy(observations = listOf(neutral.observations.single() + " " + extra))
+            setup.execution.result = GeneralAnalysisExecutionResult.Success(candidate)
+            val question = setup.service.createQuestion("금리와 채권 가격의 관계를 설명해 주세요.")
+            setup.service.confirmChecklist(question.questionId, question.checklistId, setOf("known_facts"), true)
+            val view = setup.service.analyze(question.questionId, question.checklistId)
+            assertThat(view.status).isEqualTo(if (extra == null) GeneralAnalysisStatus.COMPLETED else GeneralAnalysisStatus.FAILED)
+            if (extra != null) assertThat(view.output).isNull()
+        }
+    }
+
+    @Test
     fun unconfirmedChecklistBlocksExecution() {
         val setup = Harness()
         val question = setup.service.createQuestion("How should I think about this?")
