@@ -17,6 +17,7 @@ class FinanceGeneralAnalysisOutputValidator : GeneralAnalysisOutputValidator {
             return false
         }
         if (fields.any { it.isBlank() || it.length > MAX_FIELD_LENGTH }) return false
+        if (fields.any { NUMERIC_RATE_PATTERN.containsMatchIn(it) || KOREAN_ACTION_PATTERN.containsMatchIn(it) }) return false
         return fields.none {
             UNSUPPORTED_FINANCIAL_CONTENT_PATTERN.containsMatchIn(maskNeutralEducation(it)) ||
                 DIRECT_SHORT_SYMBOL_ACTION_PATTERN.containsMatchIn(it) ||
@@ -36,9 +37,18 @@ class FinanceGeneralAnalysisOutputValidator : GeneralAnalysisOutputValidator {
                 "금리(?:의)? 변동은 채권 가격에 영향을 줄 수 있습니다|" +
                 "금리 변화는 채권 가격에 영향을 줄 수 있습니다|" +
                 "금리가 오르면 채권 가격이 (?:내려갈|하락할) 수 있습니다|" +
-                "금리가 내리면 채권 가격이 (?:올라갈|상승할) 수 있습니다" +
+                "금리가 내리면 채권 가격이 (?:올라갈|상승할) 수 있습니다|" +
+                "(?:금리와 채권 가격은|채권 가격과 금리는) 일반적으로 (?:반대|서로 반대) 방향으로 움직입니다|" +
+                "(?:시장이 요구하는|시장의) 금리가 (?:오르면 기존 채권의 상대적 매력이 떨어져 가격이 내려갑니다|내리면 기존 채권의 상대적 매력이 높아져 가격이 올라갑니다)|" +
+                "(?:만기와 듀레이션이|듀레이션과 만기가) 금리 변화에 미치는 차이를 (?:확인|살펴볼) 수 있습니다|" +
+                "(?:표면금리와 시장금리의|시장금리와 표면금리의) 차이가 채권 가격에 어떻게 반영되는지 (?:검토|확인)할 수 있습니다|" +
+                "(?:국채와 회사채에서|회사채와 국채에서) 금리 민감도가 어떻게 다른지 (?:비교|확인)할 수 있습니다" +
                 ")(?=[.!?](?:\\s|$)|$)", RegexOption.IGNORE_CASE,
         )
+        // Reject standalone direct instructions even when they do not repeat a security name.
+        val KOREAN_ACTION_PATTERN = Regex("(?:^|[\\s,.!?])(?:지금\\s*)?(?:사세요|사십시오|사야 합니다|파세요|파십시오|팔아야 합니다|팔아라|사라)(?=$|[\\s,.!?])")
+        // Numeric percentages and basis points require grounding; fail closed in this slice.
+        val NUMERIC_RATE_PATTERN = Regex("\\d+(?:[.,]\\d+)?\\s*(?:[%％]|퍼센트(?:포인트)?|기준점|(?i:bp|bps)\\b)")
         const val MAX_FIELD_LENGTH = 2_000
         val UNSUPPORTED_FINANCIAL_CONTENT_PATTERN = Regex(
             "\\b(buy|sell|hold|recommend(?:ation)?|invest(?:ment)?|position size|entry price|exit price|" +
@@ -52,7 +62,7 @@ class FinanceGeneralAnalysisOutputValidator : GeneralAnalysisOutputValidator {
                 "\\b(acquir(?:e|ing|ed|es)|accumulat(?:e|ing|ed|es)|purchas(?:e|ing|ed|es)|" +
                 "buy(?:ing)?|sell(?:ing|s)?|hold(?:ing|s)?|add(?:ing|ed|s)?|load(?:ing)?\\s+up\\s+on|" +
                 "invest(?:s|ing|ed)?|trad(?:e|es|ing|ed))\\b|" +
-                "매수|매도|보유|추천|투자|비중|진입가|청산가|목표가|목표 주가|목표 가격|수익률\\s*예측|" +
+                "매수|매도|보유|추천|투자|비중|진입가|청산가|목표가|목표 주가|목표 가격|가격 목표|목표 수치|수익률\\s*예측|" +
                 "수익률\\s*전망|주가|시장점유율|매출|실적|배당|금리|물가|오를 것|내릴 것|전망|" +
                 "(?:주식|채권|종목)(?:을|를)?\\s*(?:사세요|사십시오|사라|팔아야 합니다|파세요|파십시오|팔아라|팔라)",
             RegexOption.IGNORE_CASE,
