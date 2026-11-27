@@ -40,7 +40,7 @@ private fun reply(exchange: com.sun.net.httpserver.HttpExchange, status: Int, bo
     if (body.isNotEmpty()) exchange.responseBody.use { it.write(body) } else exchange.close()
 }
 
-private fun tlsContext(directory: Path, identity: String): SSLContext {
+internal fun tlsContext(directory: Path, identity: String): SSLContext {
     val password = "synthetic".toCharArray()
     val keys = KeyStore.getInstance("PKCS12").apply { Files.newInputStream(directory.resolve("$identity.p12")).use { load(it, password) } }
     val managers = KeyManagerFactory.getInstance(KeyManagerFactory.getDefaultAlgorithm()).apply { init(keys, password) }
@@ -51,7 +51,7 @@ private fun tlsContext(directory: Path, identity: String): SSLContext {
     return SSLContext.getInstance("TLS").apply { init(managers.keyManagers, trustManagers.trustManagers, null) }
 }
 
-private fun tlsServer(context: SSLContext): HttpsServer = HttpsServer.create(InetSocketAddress("127.0.0.1", 0), 0).apply {
+internal fun tlsServer(context: SSLContext): HttpsServer = HttpsServer.create(InetSocketAddress("127.0.0.1", 0), 0).apply {
     httpsConfigurator = object : HttpsConfigurator(context) {
         override fun configure(params: HttpsParameters) {
             val secure = sslContext.defaultSSLParameters
@@ -61,13 +61,13 @@ private fun tlsServer(context: SSLContext): HttpsServer = HttpsServer.create(Ine
     }
 }
 
-private fun tlsClient(context: SSLContext): HttpClient {
+internal fun tlsClient(context: SSLContext): HttpClient {
     val parameters = javax.net.ssl.SSLParameters().apply { endpointIdentificationAlgorithm = "HTTPS" }
     return HttpClient.newBuilder().sslContext(context).sslParameters(parameters).connectTimeout(Duration.ofSeconds(5))
         .followRedirects(HttpClient.Redirect.NEVER).build()
 }
 
-private fun generateCertificates(directory: Path) {
+internal fun generateCertificates(directory: Path) {
     fun run(vararg args: String) {
         val process = ProcessBuilder(*args).directory(directory.toFile()).redirectErrorStream(true).start()
         process.inputStream.readBytes()

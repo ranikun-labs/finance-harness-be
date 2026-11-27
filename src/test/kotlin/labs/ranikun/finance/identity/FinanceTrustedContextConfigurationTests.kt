@@ -15,6 +15,31 @@ class FinanceTrustedContextConfigurationTests {
         .withUserConfiguration(FinanceTrustedContextConfiguration::class.java)
 
     @Test
+    fun syntheticRouteOptInIsIgnoredWithoutTestProfile() {
+        listOf("finance-trusted-context-reference" to false, "test,finance-trusted-context-reference" to true).forEach { (profiles, expected) ->
+            runner.withPropertyValues(
+                "spring.profiles.active=$profiles", "finance.auth.mode=trusted-context",
+                "finance.auth.trusted-context.service-secret=$PUBLIC_DUMMY_SECRET",
+                "finance.synthetic-journal-review.enabled=true",
+            ).run { context ->
+                assertThat(context).hasNotFailed()
+                val filter = context.getBean(FilterRegistrationBean::class.java).filter as FinanceTrustedContextFilter
+                val request = org.springframework.mock.web.MockHttpServletRequest("POST", "/finance/journals/00000000-0000-0000-0000-000000000000/synthetic-ai-review")
+                request.addHeader(FinanceTrustedContextFilter.HEADER_VERSION, "1")
+                request.addHeader(FinanceTrustedContextFilter.HEADER_SERVICE_ID, "gateway-app")
+                request.addHeader(FinanceTrustedContextFilter.HEADER_SECRET, PUBLIC_DUMMY_SECRET)
+                request.addHeader(FinanceTrustedContextFilter.HEADER_AUDIENCE, "finance-journal")
+                request.addHeader(FinanceTrustedContextFilter.HEADER_SUBJECT, java.util.Base64.getUrlEncoder().withoutPadding().encodeToString("owner".toByteArray()))
+                val response = org.springframework.mock.web.MockHttpServletResponse()
+                var called = false
+                filter.doFilter(request, response, jakarta.servlet.FilterChain { _, _ -> called = true })
+                assertThat(called).isEqualTo(expected)
+                if (!called) assertThat(response.status).isEqualTo(403)
+            }
+        }
+    }
+
+    @Test
     fun referenceProfileRequiresExplicitTrustedModeAndRegistersFilterAndCurrentUserPort() {
         runner.withPropertyValues(
             "spring.profiles.active=finance-trusted-context-reference",

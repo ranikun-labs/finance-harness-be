@@ -20,6 +20,7 @@ import java.util.Base64
  */
 class FinanceTrustedContextFilter(
     serviceSecret: String,
+    private val syntheticReviewEnabled: Boolean = false,
 ) : Filter {
 
     private val expectedSecret = serviceSecret.toByteArray(StandardCharsets.UTF_8)
@@ -157,6 +158,8 @@ class FinanceTrustedContextFilter(
     }
 
     private fun isSupportedRoute(method: String, path: String): Boolean = when {
+        syntheticReviewEnabled && path.endsWith("/synthetic-ai-review") &&
+            LOWERCASE_JOURNAL_ID.matches(path.removeSuffix("/synthetic-ai-review")) -> method == "POST"
         path == "$JOURNAL_PATH/deleted" -> method == "GET"
         (path.endsWith("/delete") || path.endsWith("/restore")) &&
             LOWERCASE_JOURNAL_ID.matches(path.substringBeforeLast('/')) -> method == "POST"

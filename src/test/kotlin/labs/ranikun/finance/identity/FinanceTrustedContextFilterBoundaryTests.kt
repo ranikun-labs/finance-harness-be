@@ -101,6 +101,23 @@ class FinanceTrustedContextFilterBoundaryTests {
         }
     }
 
+    @Test
+    fun syntheticReviewRouteIsDefaultDeniedAndRequiresTrustedEnvelopeWhenOptedIn() {
+        val path = "/finance/journals/00000000-0000-0000-0000-000000000000/synthetic-ai-review"
+        for (enabled in listOf(false, true)) {
+            val filter = FinanceTrustedContextFilter(publicFixtureSecret(), enabled)
+            for (trusted in listOf(false, true)) {
+                val request = MockHttpServletRequest("POST", path)
+                if (trusted) headers("owner-a").forEach { (name, value) -> request.addHeader(name, value) }
+                val response = MockHttpServletResponse()
+                var called = false
+                filter.doFilter(request, response, FilterChain { _, _ -> called = true })
+                assertThat(called).isEqualTo(enabled && trusted)
+                if (!called) assertThat(response.status).isEqualTo(403)
+            }
+        }
+    }
+
     private fun request(subject: String): MockHttpServletRequest {
         val request = MockHttpServletRequest("GET", FinanceTrustedContextFilter.JOURNAL_PATH)
         headers(subject).forEach { (name, value) -> request.addHeader(name, value) }

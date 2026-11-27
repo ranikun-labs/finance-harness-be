@@ -15,6 +15,7 @@ import tools.jackson.databind.json.JsonMapper
 import java.util.UUID
 
 class JournalReviewUnavailableException : IllegalStateException("Journal review could not be completed.")
+class JournalReviewRevisionConflictException : IllegalStateException("Journal review revision is stale.")
 
 /**
  * Executes one selected Journal review in memory. This use case is local/test only and deliberately
@@ -29,7 +30,7 @@ class JournalReviewApplicationService(
     private val executionPort: GeneralAnalysisExecutionPort,
     private val outputValidator: JournalReviewOutputValidator,
 ) {
-    fun review(journalId: UUID): GeneralAnalysisCandidate {
+    fun review(journalId: UUID, expectedRevision: Long? = null): GeneralAnalysisCandidate {
         val owner = try {
             currentUserPort.currentUserId()
         } catch (_: Exception) {
@@ -39,6 +40,7 @@ class JournalReviewApplicationService(
         // The existing read path scopes the selected Journal by this already-resolved owner. A
         // foreign or absent Journal follows the same not-found behavior and stops before the guard.
         val journal = journalReadApplicationService.findDetailForOwner(owner, journalId)
+        if (expectedRevision != null && journal.revision != expectedRevision) throw JournalReviewRevisionConflictException()
         val prompt = try {
             promptFor(journal)
         } catch (_: Exception) {

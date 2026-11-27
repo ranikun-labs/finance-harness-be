@@ -72,7 +72,11 @@ class FinanceTrustedContextConfiguration : EnvironmentAware {
     fun financeTrustedContextFilterRegistration(
         settings: FinanceTrustedContextReferenceSettings,
     ): FilterRegistrationBean<FinanceTrustedContextFilter> = FilterRegistrationBean(
-        FinanceTrustedContextFilter(settings.serviceSecret),
+        FinanceTrustedContextFilter(
+            settings.serviceSecret,
+            environment.activeProfiles.contains("test") &&
+                environment.getProperty("finance.synthetic-journal-review.enabled") == "true",
+        ),
     ).apply {
         addUrlPatterns("/*")
         setDispatcherTypes(EnumSet.allOf(DispatcherType::class.java))
