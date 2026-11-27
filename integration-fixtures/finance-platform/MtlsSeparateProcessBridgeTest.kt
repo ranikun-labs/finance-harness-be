@@ -144,6 +144,7 @@ class MtlsSeparateProcessBridgeTest {
         try {
         generateCertificates(directory)
         val callbackReads = AtomicInteger()
+        val journalReads = AtomicInteger()
         val resolvedRevisions = java.util.Collections.synchronizedList(mutableListOf<Long>())
         var currentRevision = 4L
         var permissionRevoked = false
@@ -229,13 +230,57 @@ class MtlsSeparateProcessBridgeTest {
             val contextFactory = FinanceExecutionContextFactory { o, refs, request -> FinanceSharedAiRequestContext("finance", "tenant:synthetic", refs, o.value, request, null, null) }
             val identity = object : CurrentUserPort { override fun currentUserId() = owner }
             val store = object : JournalReadStore {
-                override fun findDetail(o: IdentityUserId, id: UUID): JournalDetailRecord? = if (!permissionRevoked && o == owner && id == journalId) JournalDetailRecord(journalId, "investment", LocalDateTime.parse("2026-11-04T10:30:00"), "UTC", Instant.EPOCH, Instant.EPOCH, "A기업", "buy", "Synthetic note", "조급함", null, null, currentRevision) else null
+                override fun findDetail(o: IdentityUserId, id: UUID): JournalDetailRecord? {
+                    journalReads.incrementAndGet()
+                    return if (!permissionRevoked && o == owner && id == journalId) JournalDetailRecord(journalId, "investment", LocalDateTime.parse("2026-11-04T10:30:00"), "UTC", Instant.EPOCH, Instant.EPOCH, "A기업", "buy", "Synthetic note", "불안", null, null, currentRevision) else null
+                }
                 override fun findStudyOpenQuestions(owner: IdentityUserId, journalId: UUID) = emptyList<String>()
                 override fun findList(owner: IdentityUserId, cursor: JournalCursor?, limitPlusOne: Int, type: String?) = emptyList<JournalListRecord>()
             }
             val service = JournalReviewApplicationService(identity, JournalReadApplicationService(identity, store), FinanceGeneralAnalysisPolicyGuard(), FinanceGeneralAnalysisExecutionAdapter(contextFactory, port), FinanceJournalReviewOutputValidator(FinanceGeneralAnalysisOutputValidator()))
+            val uiDir = System.getenv("FINANCE_SYNTHETIC_UI_DIR")
+            if (uiDir != null) {
+                val token = UUID.randomUUID().toString() + UUID.randomUUID().toString()
+                val denied = AtomicInteger(); val deniedReads = AtomicInteger(-1); val deniedDispatches = AtomicInteger(-1)
+                val stale = AtomicInteger(); val staleReads = AtomicInteger(-1); val staleDispatches = AtomicInteger(-1)
+                val uiServer = com.sun.net.httpserver.HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
+                uiServer.createContext("/finance/journals/") { exchange ->
+                    val provided = exchange.requestHeaders.getFirst("Authorization") ?: ""
+                    if (!java.security.MessageDigest.isEqual(provided.toByteArray(), "Bearer $token".toByteArray())) {
+                        denied.incrementAndGet(); deniedReads.set(journalReads.get()); deniedDispatches.set(callbackReads.get()); reply(exchange, 401)
+                    } else if (exchange.requestMethod != "POST" || exchange.requestURI.path != "/finance/journals/$journalId/synthetic-ai-review") {
+                        reply(exchange, 404)
+                    } else if (exchange.requestHeaders.getFirst("X-Synthetic-Journal-Revision") != currentRevision.toString()) {
+                        stale.incrementAndGet(); staleReads.set(journalReads.get()); staleDispatches.set(callbackReads.get()); reply(exchange, 409)
+                    } else try {
+                        reply(exchange, 200, mapper.writeValueAsBytes(service.review(journalId)))
+                    } catch (_: Exception) { reply(exchange, 503) }
+                }
+                uiServer.start()
+                try {
+                    val browser = ProcessBuilder(requireNotNull(System.getenv("FINANCE_SYNTHETIC_UI_NODE")), "integration-fixtures/synthetic-journal-ai-browser.mjs")
+                        .directory(java.io.File(uiDir)).redirectErrorStream(true)
+                    browser.environment()["SYNTHETIC_UI_TOKEN"] = token
+                    browser.environment()["SYNTHETIC_UI_BACKEND"] = "http://127.0.0.1:${uiServer.address.port}"
+                    browser.environment()["SYNTHETIC_UI_SCREENSHOT"] = requireNotNull(System.getenv("FINANCE_SYNTHETIC_UI_SCREENSHOT"))
+                    val process = browser.start()
+                    check(process.waitFor(50, java.util.concurrent.TimeUnit.SECONDS)) { process.destroyForcibly(); "Synthetic browser timeout" }
+                    val outputText = process.inputStream.bufferedReader().readText()
+                    check(process.exitValue() == 0) { "Synthetic browser failed: $outputText" }
+                    println(outputText.trim())
+                    assertThat(denied.get()).isEqualTo(1)
+                    assertThat(deniedReads.get()).isZero()
+                    assertThat(deniedDispatches.get()).isZero()
+                    assertThat(callbackReads.get()).isEqualTo(1)
+                    assertThat(stale.get()).isEqualTo(1)
+                    assertThat(staleReads.get()).isEqualTo(2)
+                    assertThat(staleDispatches.get()).isEqualTo(1)
+                } finally { uiServer.stop(0) }
+                // The independent test cases below start from a clean snapshot.
+                callbackReads.set(0); journalReads.set(0); resolvedRevisions.clear()
+            }
             val output = service.review(journalId)
-            assertThat(output.summary).contains("A기업", "조급함"); assertThat(output.evidenceNote).contains("revision 4")
+            assertThat(output.summary).contains("A기업", "불안"); assertThat(output.evidenceNote).contains("revision 4")
             assertThat(registry.resolve(requireNotNull(oldRef))).isNull()
             currentRevision = 5L
             injectStale = true
