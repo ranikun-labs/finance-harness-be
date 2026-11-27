@@ -93,16 +93,7 @@ class FinanceGeneralAnalysisExecutionAdapterTests {
     fun `journal review sends only the selected journal scope and requires correlated evidence and usage`() {
         val fixture = fixture()
         val journalId = UUID.fromString("41000000-0000-4000-8000-000000000091")
-        val input = GeneralAnalysisExecutionInput(
-            owner = IdentityUserId(fixture.principalReference),
-            requestId = UUID.randomUUID(),
-            question = "What facts are present? Journal field values (JSON): {\"title\":\"Synthetic record\"}",
-            checkedItemIds = emptySet(),
-            lens = GeneralAnalysisLens.JOURNAL_REVIEW,
-            resourceReferences = setOf("journal:$journalId"),
-            requireCorrelation = true,
-            requireUsage = true,
-        )
+        val input = journalInput(journalId, fixture.principalReference)
         val order = mutableListOf<String>()
         val contextFactory = FixtureContextFactory(fixture.tenantReference, order) { context ->
             context.copy(correlationReference = null)
@@ -115,7 +106,7 @@ class FinanceGeneralAnalysisExecutionAdapterTests {
 
         assertThat(result).isInstanceOf(GeneralAnalysisExecutionResult.Success::class.java)
         val request = port.requests.single()
-        assertThat(request.context.resourceReferences).containsExactly("journal:$journalId")
+        assertThat(request.context.resourceReferences).isEqualTo(input.resourceReferences)
         assertThat(request.context.requestReference).isEqualTo(input.requestId.toString())
         assertThat(request.context.correlationReference).isEqualTo("correlation:${input.requestId}")
         assertThat(request.businessInput.lensRef).isEqualTo("journal-review")
@@ -145,23 +136,56 @@ class FinanceGeneralAnalysisExecutionAdapterTests {
 
         invalidOutcomes.forEach { outcome ->
             val order = mutableListOf<String>()
-            val port = RecordingFinanceSharedAiPort(order, outcome)
+            val port = RecordingFinanceSharedAiPort(order, outcome = outcome)
             val result = adapter(FixtureContextFactory(fixture.tenantReference, order), port).execute(
-                GeneralAnalysisExecutionInput(
-                    owner = IdentityUserId(fixture.principalReference),
-                    requestId = UUID.randomUUID(),
-                    question = "What facts are present? Journal field values (JSON): {\"title\":\"Synthetic record\"}",
-                    checkedItemIds = emptySet(),
-                    lens = GeneralAnalysisLens.JOURNAL_REVIEW,
-                    resourceReferences = setOf("journal:$journalId"),
-                    requireCorrelation = true,
-                    requireUsage = true,
-                ),
+                journalInput(journalId, fixture.principalReference),
             )
 
             assertThat(result).isEqualTo(GeneralAnalysisExecutionResult.TechnicalFailure)
             assertThat(order).containsExactly("context", "shared-ai")
         }
+    }
+
+    @Test
+    fun `synthetic producer resolves active snapshot and evidence graph rejects unbound references`() {
+        val fixture = fixture()
+        val input = journalInput(UUID.fromString("41000000-0000-4000-8000-000000000093"), fixture.principalReference)
+        val binding = input.journalEvidenceBinding!!
+        val registry = JournalEvidenceRegistry()
+        val order = mutableListOf<String>()
+        var mutation = "valid"
+        val port = RecordingFinanceSharedAiPort(order, registry) { request ->
+            val resolved = registry.resolve(binding.reference)
+            assertThat(resolved).isEqualTo(binding)
+            assertThat(resolved!!.journalId).isEqualTo(binding.journalId)
+            assertThat(resolved.revision).isEqualTo(binding.revision)
+            assertThat(resolved.allowedFields).contains("title", "keyContent")
+            if (mutation == "exception") throw IllegalStateException("synthetic failure")
+            val valid = success(request.context).copy(usage = FinanceSharedAiUsage(2, 1, 3))
+            val fact = valid.evidence.items[0]
+            val model = valid.evidence.items[1]
+            val items = when (mutation) {
+                "foreign", "old", "field" -> listOf(fact.copy(sourceReferences = setOf("snapshot:${UUID.randomUUID()}")), model)
+                "mixed" -> listOf(fact.copy(sourceReferences = fact.sourceReferences + "snapshot:${UUID.randomUUID()}"), model)
+                "missing" -> listOf(model)
+                "wrong-link" -> listOf(fact, model.copy(sourceReferences = setOf("evidence:foreign")))
+                "extra" -> listOf(fact, model, fact.copy(evidenceId = "evidence:extra"))
+                else -> valid.evidence.items
+            }
+            valid.copy(evidence = valid.evidence.copy(items = items))
+        }
+        val adapter = FinanceGeneralAnalysisExecutionAdapter(FixtureContextFactory(fixture.tenantReference, order), port, journalEvidenceRegistry = registry)
+        assertThat(adapter.execute(input)).isInstanceOf(GeneralAnalysisExecutionResult.Success::class.java)
+        assertThat(registry.resolve(binding.reference)).isNull()
+        listOf("foreign", "old", "field", "mixed", "missing", "wrong-link", "extra", "exception").forEach {
+            mutation = it
+            assertThat(adapter.execute(input)).isEqualTo(GeneralAnalysisExecutionResult.TechnicalFailure)
+            assertThat(registry.resolve(binding.reference)).isNull()
+        }
+        assertThat(adapter.execute(input.copy(journalEvidenceBinding = binding.copy(allowedFields = setOf("title", "secret")))))
+            .isEqualTo(GeneralAnalysisExecutionResult.TechnicalFailure)
+        assertThat(adapter.execute(input.copy(question = input.question + " changed")))
+            .isEqualTo(GeneralAnalysisExecutionResult.TechnicalFailure)
     }
 
     @Test
@@ -464,7 +488,7 @@ class FinanceGeneralAnalysisExecutionAdapterTests {
                     FinanceSharedAiEvidenceItem(
                         evidenceId = "evidence:fixture-1",
                         kind = "STRUCTURED_PRODUCT_FACT",
-                        sourceReferences = setOf("source:fixture-1"),
+                        sourceReferences = context.resourceReferences.filter { it.startsWith("snapshot:") }.toSet().ifEmpty { setOf("source:fixture-1") },
                         producerReference = "finance.fixture",
                         observedAt = Instant.parse("2026-01-01T00:00:00Z"),
                         executionReference = executionReference,
@@ -475,9 +499,28 @@ class FinanceGeneralAnalysisExecutionAdapterTests {
                         ),
                         schemaVersion = "1",
                     ),
-                ),
+                ) + if (context.resourceReferences.any { it.startsWith("snapshot:") }) listOf(
+                    FinanceSharedAiEvidenceItem(
+                        evidenceId = "evidence:model", kind = "MODEL_INTERPRETATION",
+                        sourceReferences = setOf("evidence:fixture-1"), producerReference = "synthetic-model",
+                        observedAt = Instant.parse("2026-01-01T00:00:00Z"), executionReference = executionReference,
+                        scopeReference = FinanceSharedAiScope(resultContext.productReference, resultContext.tenantReference, resultContext.resourceReferences),
+                        schemaVersion = "1",
+                    ),
+                ) else emptyList(),
             ),
         )
+    }
+
+    private fun journalInput(journalId: UUID, owner: String): GeneralAnalysisExecutionInput {
+        val requestId = UUID.randomUUID()
+        val ref = "snapshot:${UUID.randomUUID()}"
+        val question = "What facts are present? Journal field values (JSON): {\"title\":\"Synthetic record\"}"
+        val hash = java.security.MessageDigest.getInstance("SHA-256").digest(question.toByteArray()).joinToString("") { "%02x".format(it) }
+        return GeneralAnalysisExecutionInput(IdentityUserId(owner), requestId, question, emptySet(), GeneralAnalysisLens.JOURNAL_REVIEW,
+            setOf("journal:$journalId", ref), true, true,
+            labs.ranikun.finance.generalanalysis.application.JournalEvidenceBinding(ref, journalId, 0, requestId,
+                setOf("title", "keyContent", "openQuestions", "occurredLocalAt", "timeZone"), hash))
     }
 
     private fun candidate() = GeneralAnalysisCandidate(
@@ -551,8 +594,9 @@ class FinanceGeneralAnalysisExecutionAdapterTests {
 
     private class RecordingFinanceSharedAiPort(
         private val order: MutableList<String>,
+        override val journalEvidenceRegistry: JournalEvidenceRegistry = JournalEvidenceRegistry(),
         private val outcome: (FinanceSharedAiRequest) -> FinanceSharedAiOutcome,
-    ) : FinanceSharedAiPort {
+    ) : SyntheticJournalEvidencePort {
         val requests = mutableListOf<FinanceSharedAiRequest>()
 
         override fun execute(request: FinanceSharedAiRequest): FinanceSharedAiOutcome {
@@ -569,7 +613,7 @@ class FinanceGeneralAnalysisExecutionAdapterTests {
         policyDelegate: GeneralAnalysisPolicyGuard = safePolicy(),
     ) {
         val order = mutableListOf<String>()
-        val port = RecordingFinanceSharedAiPort(order, outcome)
+        val port = RecordingFinanceSharedAiPort(order, outcome = outcome)
         private val contextFactory = FixtureContextFactory(fixture.tenantReference, order, contextOverride)
         val service = GeneralAnalysisApplicationService(
             currentUserPort = object : CurrentUserPort {

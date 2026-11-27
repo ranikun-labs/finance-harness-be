@@ -35,6 +35,15 @@ interface GeneralAnalysisLensRouter {
     fun route(classification: PolicyClassification): GeneralAnalysisLens
 }
 
+data class JournalEvidenceBinding(
+    val reference: String,
+    val journalId: UUID,
+    val revision: Long,
+    val requestId: UUID,
+    val allowedFields: Set<String>,
+    val questionSha256: String,
+)
+
 data class GeneralAnalysisExecutionInput(
     val owner: IdentityUserId,
     val requestId: UUID,
@@ -44,6 +53,7 @@ data class GeneralAnalysisExecutionInput(
     val resourceReferences: Set<String>,
     val requireCorrelation: Boolean = false,
     val requireUsage: Boolean = false,
+    val journalEvidenceBinding: JournalEvidenceBinding? = null,
 )
 
 sealed interface GeneralAnalysisExecutionResult {

@@ -47,7 +47,7 @@ class JournalReviewApplicationServiceTests {
         val input = setup.execution.inputs.single()
         assertThat(input.owner).isEqualTo(owner)
         assertThat(input.lens.name).isEqualTo("JOURNAL_REVIEW")
-        assertThat(input.resourceReferences).containsExactly("journal:$journalId")
+        assertThat(input.resourceReferences).contains("journal:$journalId", input.journalEvidenceBinding!!.reference)
         assertThat(input.requireCorrelation).isTrue()
         assertThat(input.requireUsage).isTrue()
         assertThat(input.question).contains("What facts are present in this selected Journal?")
@@ -224,10 +224,15 @@ class JournalReviewApplicationServiceTests {
                 record = investmentRecord(action),
             )
             val aiRequests = mutableListOf<FinanceSharedAiRequest>()
-            val fakeSharedAiPort = FinanceSharedAiPort { request ->
-                order += "shared-ai"
-                aiRequests += request
-                fakeReviewSuccess(request.context, action)
+            val fakeSharedAiPort = object : labs.ranikun.finance.generalanalysis.adapter.SyntheticJournalEvidencePort {
+                override val journalEvidenceRegistry = labs.ranikun.finance.generalanalysis.adapter.JournalEvidenceRegistry()
+                override fun execute(request: FinanceSharedAiRequest): labs.ranikun.finance.generalanalysis.application.FinanceSharedAiOutcome {
+                    val ref = request.context.resourceReferences.single { it.startsWith("snapshot:") }
+                    check(journalEvidenceRegistry.resolve(ref) != null)
+                    order += "shared-ai"
+                    aiRequests += request
+                    return fakeReviewSuccess(request.context, action)
+                }
             }
             val contextFactory = FinanceExecutionContextFactory { requestOwner, resourceReferences, requestReference ->
                 FinanceSharedAiRequestContext(
@@ -269,7 +274,7 @@ class JournalReviewApplicationServiceTests {
             val request = aiRequests.single()
             assertThat(request.skillId).isEqualTo("finance.general-analysis@1")
             assertThat(request.businessInput.lensRef).isEqualTo("journal-review")
-            assertThat(request.context.resourceReferences).containsExactly("journal:$journalId")
+            assertThat(request.context.resourceReferences).contains("journal:$journalId").hasSize(2)
             assertThat(request.context.requestReference).isNotBlank()
             assertThat(request.context.correlationReference).isEqualTo("correlation:${request.context.requestReference}")
             assertThat(request.query).contains("\"action\":\"$action\"")
@@ -656,8 +661,8 @@ class JournalReviewApplicationServiceTests {
                     items = listOf(
                         FinanceSharedAiEvidenceItem(
                             evidenceId = "evidence:synthetic-review",
-                            kind = "MODEL_INTERPRETATION",
-                            sourceReferences = setOf("source:synthetic-review"),
+                            kind = "STRUCTURED_PRODUCT_FACT",
+                            sourceReferences = requestContext.resourceReferences.filter { it.startsWith("snapshot:") }.toSet(),
                             producerReference = "finance.synthetic-test",
                             observedAt = Instant.parse("2026-11-04T00:00:00Z"),
                             executionReference = executionReference,
@@ -667,6 +672,12 @@ class JournalReviewApplicationServiceTests {
                                 resourceReferences = executionContext.resourceReferences,
                             ),
                             schemaVersion = "1",
+                        ),
+                        FinanceSharedAiEvidenceItem(
+                            evidenceId = "evidence:model-review", kind = "MODEL_INTERPRETATION",
+                            sourceReferences = setOf("evidence:synthetic-review"), producerReference = "synthetic-model",
+                            observedAt = Instant.parse("2026-11-04T00:00:00Z"), executionReference = executionReference,
+                            scopeReference = FinanceSharedAiScope(executionContext.productReference, executionContext.tenantReference, executionContext.resourceReferences), schemaVersion = "1",
                         ),
                     ),
                 ),

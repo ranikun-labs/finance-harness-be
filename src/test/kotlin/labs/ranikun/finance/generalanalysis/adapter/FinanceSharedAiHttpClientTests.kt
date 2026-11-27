@@ -129,7 +129,7 @@ class FinanceSharedAiHttpClientTests {
     }
 
     @Test
-    fun `synthetic selected Journal review crosses Finance Shared AI HTTP with exact scope and checks`() {
+    fun `untrusted HTTP producer is blocked before selected Journal payload leaves Finance`() {
         val reviewOwner = IdentityUserId("synthetic-owner-http-test")
         val reviewJournalId = UUID.fromString("51000000-0000-4000-8000-000000000001")
         val requestBody = AtomicReference<String>()
@@ -144,7 +144,7 @@ class FinanceSharedAiHttpClientTests {
                 successResponse(
                     requestContext,
                     interpretation = interpretation,
-                    factSourceReferences = listOf("journal-field:action"),
+                    factSourceReferences = requestContext.resourceReferences.filter { it.startsWith("snapshot:") },
                 ),
             )
         }.use { server ->
@@ -191,22 +191,9 @@ class FinanceSharedAiHttpClientTests {
                 outputValidator = reviewOutputValidator,
             )
 
-            val result = service.review(reviewJournalId)
-
-            assertThat(result.summary).contains("사용자 기록 인용", "action=\"buy\"")
-            val wireRequest = mapper.readTree(requestBody.get())
-            assertHasExactly(wireRequest, "context", "skillId", "query")
-            assertThat(wireRequest.get("skillId").stringValue()).isEqualTo("finance.general-analysis@1")
-            assertThat(wireRequest.get("query").stringValue()).contains("Finance Selected Journal Review")
-            assertThat(wireRequest.get("query").stringValue()).contains("\"action\":\"buy\"")
-            assertThat(wireRequest.get("query").stringValue())
-                .doesNotContain(reviewJournalId.toString(), reviewOwner.value, "createdAt", "updatedAt")
-            val requestContext = wireRequest.get("context")
-            assertThat(requestContext.get("scope").get("resourceReferences").textValues())
-                .containsExactly("journal:$reviewJournalId")
-            assertThat(requestContext.get("requestReference").stringValue()).isNotBlank()
-            assertThat(requestContext.get("correlationReference").stringValue())
-                .isEqualTo("correlation:${requestContext.get("requestReference").stringValue()}")
+            assertThatThrownBy { service.review(reviewJournalId) }
+                .isInstanceOf(labs.ranikun.finance.journal.application.JournalReviewUnavailableException::class.java)
+            assertThat(requestBody.get()).isNull()
         }
     }
 

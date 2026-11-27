@@ -3,6 +3,7 @@ package labs.ranikun.finance.journal.application
 import labs.ranikun.finance.generalanalysis.application.GeneralAnalysisExecutionInput
 import labs.ranikun.finance.generalanalysis.application.GeneralAnalysisExecutionPort
 import labs.ranikun.finance.generalanalysis.application.GeneralAnalysisExecutionResult
+import labs.ranikun.finance.generalanalysis.application.JournalEvidenceBinding
 import labs.ranikun.finance.generalanalysis.application.GeneralAnalysisLens
 import labs.ranikun.finance.generalanalysis.application.GeneralAnalysisPolicyGuard
 import labs.ranikun.finance.generalanalysis.application.PolicyClassification
@@ -53,6 +54,12 @@ class JournalReviewApplicationService(
         }
 
         val requestId = UUID.randomUUID()
+        val snapshotReference = "snapshot:${UUID.randomUUID()}"
+        val fields = when (journal) {
+            is JournalDetail.Investment -> setOf("assetName", "action", "reasoning", "emotion", "occurredLocalAt", "timeZone")
+            is JournalDetail.Study -> setOf("title", "keyContent", "openQuestions", "occurredLocalAt", "timeZone")
+        }
+        val binding = JournalEvidenceBinding(snapshotReference, journalId, journal.revision, requestId, fields, sha256(prompt))
         val executionResult = try {
             executionPort.execute(
                 GeneralAnalysisExecutionInput(
@@ -61,7 +68,8 @@ class JournalReviewApplicationService(
                     question = prompt,
                     checkedItemIds = emptySet(),
                     lens = GeneralAnalysisLens.JOURNAL_REVIEW,
-                    resourceReferences = setOf("journal:$journalId"),
+                    resourceReferences = setOf("journal:$journalId", snapshotReference),
+                    journalEvidenceBinding = binding,
                     requireCorrelation = true,
                     requireUsage = true,
                 ),
@@ -137,6 +145,9 @@ class JournalReviewApplicationService(
         val quoted = JOURNAL_FIELDS_MAPPER.writeValueAsString(fragment)
         return "확인되지 않은 사용자 가정 인용: $field=$quoted. 이 기록만으로 성립 여부를 확인할 수 없습니다."
     }
+
+    private fun sha256(value: String): String = java.security.MessageDigest.getInstance("SHA-256")
+        .digest(value.toByteArray(Charsets.UTF_8)).joinToString("") { "%02x".format(it) }
 
     private fun promptFor(journal: JournalDetail): String {
         val fields = when (journal) {

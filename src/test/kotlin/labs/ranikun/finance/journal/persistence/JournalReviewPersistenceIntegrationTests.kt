@@ -111,7 +111,7 @@ class JournalReviewPersistenceIntegrationTests {
         assertThat(calls.map { it.requestId }.toSet()).hasSize(2)
         assertThat(calls).allSatisfy { call ->
             assertThat(call.owner).isEqualTo(currentUserPort.currentUserId())
-            assertThat(call.resourceReferences).containsExactly("journal:$journalId")
+            assertThat(call.resourceReferences).contains("journal:$journalId", call.journalEvidenceBinding!!.reference).hasSize(2)
             assertThat(call.requireCorrelation).isTrue()
             assertThat(call.requireUsage).isTrue()
             assertThat(call.question).contains("\"keyContent\":\"$storedKeyContent\"")

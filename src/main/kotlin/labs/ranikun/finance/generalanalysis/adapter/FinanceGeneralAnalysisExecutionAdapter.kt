@@ -10,6 +10,7 @@ import labs.ranikun.finance.generalanalysis.application.FinanceSharedAiPort
 import labs.ranikun.finance.generalanalysis.application.FinanceSharedAiRequest
 import labs.ranikun.finance.generalanalysis.application.FinanceSharedAiRequestContext
 import labs.ranikun.finance.generalanalysis.application.FinanceSharedAiUsage
+import labs.ranikun.finance.generalanalysis.application.JournalEvidenceBinding
 import labs.ranikun.finance.generalanalysis.application.GeneralAnalysisExecutionInput
 import labs.ranikun.finance.generalanalysis.application.GeneralAnalysisExecutionPort
 import labs.ranikun.finance.generalanalysis.application.GeneralAnalysisExecutionResult
@@ -78,6 +79,21 @@ class FinanceGeneralAnalysisQueryFormatter {
     }
 }
 
+/** Request-lifetime synthetic mapping. Tokens carry no user data and are removed even on failure. */
+class JournalEvidenceRegistry {
+    private val active = java.util.concurrent.ConcurrentHashMap<String, JournalEvidenceBinding>()
+    fun resolve(reference: String): JournalEvidenceBinding? = active[reference]
+    fun <T> withBinding(binding: JournalEvidenceBinding, action: () -> T): T {
+        check(active.putIfAbsent(binding.reference, binding.copy(allowedFields = binding.allowedFields.toSet())) == null)
+        try { return action() } finally { active.remove(binding.reference) }
+    }
+}
+
+/** Only an in-process synthetic producer sharing the request registry may see Journal payloads. */
+interface SyntheticJournalEvidencePort : FinanceSharedAiPort {
+    val journalEvidenceRegistry: JournalEvidenceRegistry
+}
+
 /**
  * Finance-owned adapter over its typed Shared AI port. The local/test-only configuration creates it
  * only when the Shared AI HTTP consumer is explicitly enabled.
@@ -88,8 +104,13 @@ class FinanceGeneralAnalysisExecutionAdapter(
     private val queryFormatter: FinanceGeneralAnalysisQueryFormatter = FinanceGeneralAnalysisQueryFormatter(),
     private val interpretationParser: FinanceGeneralAnalysisInterpretationParser =
         FinanceGeneralAnalysisInterpretationParser(),
+    private val journalEvidenceRegistry: JournalEvidenceRegistry =
+        (sharedAiPort as? SyntheticJournalEvidencePort)?.journalEvidenceRegistry ?: JournalEvidenceRegistry(),
 ) : GeneralAnalysisExecutionPort {
     override fun execute(input: GeneralAnalysisExecutionInput): GeneralAnalysisExecutionResult {
+        if (input.lens == GeneralAnalysisLens.JOURNAL_REVIEW &&
+            (sharedAiPort !is SyntheticJournalEvidencePort || sharedAiPort.journalEvidenceRegistry !== journalEvidenceRegistry)
+        ) return GeneralAnalysisExecutionResult.TechnicalFailure
         val businessInput = input.toBusinessInput() ?: return GeneralAnalysisExecutionResult.TechnicalFailure
         val context = try {
             contextFactory.create(input.owner, input.resourceReferences, input.requestId.toString())
@@ -118,7 +139,10 @@ class FinanceGeneralAnalysisExecutionAdapter(
             },
         )
         val outcome = try {
-            sharedAiPort.execute(request)
+            val binding = input.journalEvidenceBinding
+            if (input.lens == GeneralAnalysisLens.JOURNAL_REVIEW && binding != null) {
+                journalEvidenceRegistry.withBinding(binding) { sharedAiPort.execute(request) }
+            } else sharedAiPort.execute(request)
         } catch (_: Exception) {
             return GeneralAnalysisExecutionResult.TechnicalFailure
         }
@@ -134,6 +158,7 @@ class FinanceGeneralAnalysisExecutionAdapter(
                         outcome.executionReference,
                         requireUsage = input.requireUsage,
                         usage = outcome.usage,
+                        input = input,
                     )
                 ) {
                     GeneralAnalysisExecutionResult.TechnicalFailure
@@ -181,10 +206,12 @@ class FinanceGeneralAnalysisExecutionAdapter(
         resultExecutionReference: String,
         requireUsage: Boolean,
         usage: FinanceSharedAiUsage?,
+        input: GeneralAnalysisExecutionInput,
     ): Boolean {
         val evidenceIds = evidence.items.map { it.evidenceId }
         val returnedContext: FinanceSharedAiExecutionContext = evidence.context
-        return resultExecutionReference.isNotBlank() &&
+        return (input.lens != GeneralAnalysisLens.JOURNAL_REVIEW || validJournalEvidence(input, evidence)) &&
+            resultExecutionReference.isNotBlank() &&
             (!requireUsage || usage.isValidForJournalReview()) &&
             resultExecutionReference == returnedContext.executionReference &&
             returnedContext.contextVersion == SHARED_AI_CONTEXT_VERSION &&
@@ -217,11 +244,31 @@ class FinanceGeneralAnalysisExecutionAdapter(
             resourceReferences.any { it.startsWith("question:") } &&
             resourceReferences.any { it.startsWith("checklist:") }
 
-        GeneralAnalysisLens.JOURNAL_REVIEW -> resourceReferences.singleOrNull()
-            ?.removePrefix("journal:")
-            ?.let { reference -> reference != resourceReferences.single() && runCatching { java.util.UUID.fromString(reference) }.isSuccess }
-            ?: false
+        GeneralAnalysisLens.JOURNAL_REVIEW -> {
+            val binding = journalEvidenceBinding
+            binding != null && binding.requestId == requestId && binding.revision >= 0 &&
+                binding.reference.startsWith("snapshot:") &&
+                runCatching { java.util.UUID.fromString(binding.reference.removePrefix("snapshot:")) }.isSuccess &&
+                resourceReferences == setOf("journal:${binding.journalId}", binding.reference) &&
+                binding.allowedFields in JOURNAL_FIELD_SETS &&
+                binding.questionSha256 == sha256(question)
+        }
+
     }
+
+    private fun validJournalEvidence(input: GeneralAnalysisExecutionInput, evidence: FinanceSharedAiEvidenceEnvelope): Boolean {
+        val binding = input.journalEvidenceBinding ?: return false
+        val facts = evidence.items.filter { it.kind == "STRUCTURED_PRODUCT_FACT" }
+        val models = evidence.items.filter { it.kind == "MODEL_INTERPRETATION" }
+        if (facts.size != 1 || models.size != 1 || evidence.items.size != 2) return false
+        return facts.single().sourceReferences == setOf(binding.reference) &&
+            models.single().sourceReferences == setOf(facts.single().evidenceId) &&
+            facts.single().scopeReference.resourceReferences == input.resourceReferences &&
+            models.single().scopeReference.resourceReferences == input.resourceReferences
+    }
+
+    private fun sha256(value: String): String = java.security.MessageDigest.getInstance("SHA-256")
+        .digest(value.toByteArray(Charsets.UTF_8)).joinToString("") { "%02x".format(it) }
 
     private fun FinanceSharedAiUsage?.isValidForJournalReview(): Boolean =
         this != null &&
@@ -236,6 +283,10 @@ class FinanceGeneralAnalysisExecutionAdapter(
         const val GENERAL_ANALYSIS_LENS_REF = "general-analysis"
         const val JOURNAL_REVIEW_LENS_REF = "journal-review"
         const val SHARED_AI_CONTEXT_VERSION = "1"
+        val JOURNAL_FIELD_SETS = setOf(
+            setOf("assetName", "action", "reasoning", "emotion", "occurredLocalAt", "timeZone"),
+            setOf("title", "keyContent", "openQuestions", "occurredLocalAt", "timeZone"),
+        )
         val CHECKLIST_ITEM_IDS = setOf("known_facts", "assumptions", "missing_context")
         val EVIDENCE_KINDS = setOf("STRUCTURED_PRODUCT_FACT", "RETRIEVED_CONTENT", "MODEL_INTERPRETATION")
     }
