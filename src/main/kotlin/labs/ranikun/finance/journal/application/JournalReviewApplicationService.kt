@@ -105,27 +105,37 @@ class JournalReviewApplicationService(
                 facts = "사용자 기록 인용: assetName=${quoted(journal.assetName)}, action=${quoted(journal.action)}, emotion=${quoted(journal.emotion)}."
                 judgment = "사용자 판단 인용: reasoning=${quoted(journal.reasoning)}."
                 fields = "assetName, action, emotion, reasoning"
-                premise = "사용자 판단 인용: reasoning=${quoted(journal.reasoning)}. 이 판단이 성립하는지는 이 기록만으로 확인되지 않습니다."
+                premise = explicitPremise("reasoning", journal.reasoning)
                 question = "당시 판단의 근거로 확인한 자료는 무엇이었나요?"
             }
             is JournalDetail.Study -> {
                 facts = "사용자 기록 인용: title=${quoted(journal.title)}, openQuestions=${quoted(journal.openQuestions)}."
                 judgment = "사용자 판단 인용: keyContent=${quoted(journal.keyContent)}."
                 fields = "title, openQuestions, keyContent"
-                premise = "사용자 판단 인용: keyContent=${quoted(journal.keyContent)}. 이 판단이 성립하는지는 이 기록만으로 확인되지 않습니다."
+                premise = explicitPremise("keyContent", journal.keyContent)
                 question = if (journal.openQuestions.isEmpty()) "이 내용을 확인할 때 더 살펴볼 조건은 무엇인가요?" else "남은 질문을 확인할 때 더 살펴볼 조건은 무엇인가요?"
             }
         }
         val rendered = GeneralAnalysisCandidate(
             summary = facts,
             observations = listOf(judgment),
-            assumptions = listOf("확인되지 않은 판단: $premise"),
+            assumptions = listOf(premise),
             nextChecks = listOf("누락 근거: 제공된 일지에 별도로 인용된 외부 자료가 없습니다. 외부 검증은 수행하지 않았습니다.", question),
             evidenceNote = "출처: 선택 일지 ${journal.journalId}, revision ${journal.revision}, 필드 $fields; 기록 시각 ${journal.occurredLocalAt}, 시간대 ${journal.timeZone}.",
         )
         val text = listOf(rendered.summary, rendered.evidenceNote) + rendered.observations + rendered.assumptions + rendered.nextChecks
         if (text.any { it.isBlank() || it.length > 2_000 }) throw JournalReviewUnavailableException()
         return rendered
+    }
+
+    // Only recognize a small, explicit set of Korean expectation forms. The extracted fragment
+    // is an exact substring of the selected field, not a generated paraphrase or inferred claim.
+    private fun explicitPremise(field: String, value: String): String {
+        val fragment = EXPLICIT_PREMISE_PATTERNS.firstNotNullOfOrNull { pattern ->
+            pattern.find(value)?.value?.trim()?.takeIf { it.isNotEmpty() }
+        } ?: return "정해진 표현에서 확인된 가정 없음."
+        val quoted = JOURNAL_FIELDS_MAPPER.writeValueAsString(fragment)
+        return "확인되지 않은 사용자 가정 인용: $field=$quoted. 이 기록만으로 성립 여부를 확인할 수 없습니다."
     }
 
     private fun promptFor(journal: JournalDetail): String {
@@ -154,5 +164,9 @@ class JournalReviewApplicationService(
     private companion object {
         const val REVIEW_POLICY_INTENT = "What facts are present in this selected Journal?"
         val JOURNAL_FIELDS_MAPPER: JsonMapper = JsonMapper.builder().build()
+        val EXPLICIT_PREMISE_PATTERNS = listOf(
+            Regex("""[^.!?\n]{1,80}?(?:을|를)\s*예상(?!하지)"""),
+            Regex("""[^.!?\n]{1,80}?항상\s+[^.!?\n]{1,60}?(?=고\s*생각)"""),
+        )
     }
 }

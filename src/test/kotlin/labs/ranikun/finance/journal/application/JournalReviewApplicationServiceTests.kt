@@ -443,12 +443,20 @@ class JournalReviewApplicationServiceTests {
         assertThat(investmentResult.observations.single()).contains(investment.reasoning, "사용자 판단 인용")
         assertThat(investmentResult.evidenceNote).contains(journalId.toString(), "revision 7", "reasoning")
         assertThat(investmentResult.nextChecks).hasSize(2)
+        assertThat(investmentResult.assumptions.single()).contains("reasoning=\"실적 개선을 예상\"", "확인되지 않은")
+            .doesNotContain(investment.reasoning)
         val study = studyRecord().copy(title = "금리와 채권", keyContent = "금리가 내리면 장기채 가격이 항상 오른다고 생각했다.", openQuestions = listOf("장기채 가격 영향은?"), revision = 3)
         val studyResult = Harness(journalRecord = study, candidate = reviewCandidate(study.title!!, study.keyContent!!)).service.review(journalId)
         assertThat(studyResult.summary).contains("금리와 채권", "장기채 가격 영향은?")
         assertThat(studyResult.observations.single()).contains(study.keyContent)
         assertThat(studyResult.evidenceNote).contains(journalId.toString(), "revision 3", "keyContent")
-        assertThat(studyResult.assumptions.single()).contains("확인되지 않은")
+        assertThat(studyResult.assumptions.single()).contains("keyContent=\"금리가 내리면 장기채 가격이 항상 오른다\"", "확인되지 않은")
+            .doesNotContain(study.keyContent)
+        val absent = Harness().service.review(journalId)
+        assertThat(absent.assumptions).containsExactly("정해진 표현에서 확인된 가정 없음.")
+        val negative = investmentRecord("buy", "실적 개선을 예상하지 않았다.")
+        val negativeResult = Harness(journalRecord = negative, candidate = actionRecordedFactCandidate("buy", negative.reasoning!!)).service.review(journalId)
+        assertThat(negativeResult.assumptions).containsExactly("정해진 표현에서 확인된 가정 없음.")
     }
 
     private class Harness(
