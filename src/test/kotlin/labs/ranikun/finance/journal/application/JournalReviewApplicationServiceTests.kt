@@ -459,6 +459,27 @@ class JournalReviewApplicationServiceTests {
         assertThat(negativeResult.assumptions).containsExactly("정해진 표현에서 확인된 가정 없음.")
     }
 
+    @Test
+    fun `spaced negated investment expectation is not affirmative`() {
+        val source = "실적 개선을 예상 안 했다."
+        val result = Harness(journalRecord = investmentRecord("buy", source), candidate = actionRecordedFactCandidate("buy", source)).service.review(journalId)
+        assertThat(result.assumptions).containsExactly("정해진 표현에서 확인된 가정 없음.")
+    }
+
+    @Test
+    fun `negated study belief is not affirmative`() {
+        val source = "금리가 내리면 장기채 가격이 항상 오른다고 생각하지 않았다."
+        val result = Harness(journalRecord = studyRecord().copy(keyContent = source), candidate = reviewCandidate(keyContent = source)).service.review(journalId)
+        assertThat(result.assumptions).containsExactly("정해진 표현에서 확인된 가정 없음.")
+    }
+
+    @Test
+    fun `leading independent clause is not included in source premise`() {
+        val source = "자료를 읽었고, 실적 개선을 예상해 관심을 가졌다."
+        val result = Harness(journalRecord = investmentRecord("buy", source), candidate = actionRecordedFactCandidate("buy", source)).service.review(journalId)
+        assertThat(result.assumptions).containsExactly("확인되지 않은 사용자 가정 인용: reasoning=\"실적 개선을 예상\". 이 기록만으로 성립 여부를 확인할 수 없습니다.")
+    }
+
     private class Harness(
         currentOwner: IdentityUserId = IdentityUserId("synthetic-owner-a"),
         recordOwner: IdentityUserId = IdentityUserId("synthetic-owner-a"),

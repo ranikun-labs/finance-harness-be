@@ -165,8 +165,8 @@ class JournalReviewApplicationService(
         const val REVIEW_POLICY_INTENT = "What facts are present in this selected Journal?"
         val JOURNAL_FIELDS_MAPPER: JsonMapper = JsonMapper.builder().build()
         val EXPLICIT_PREMISE_PATTERNS = listOf(
-            Regex("""[^.!?\n]{1,80}?(?:을|를)\s*예상(?!하지)"""),
-            Regex("""[^.!?\n]{1,80}?항상\s+[^.!?\n]{1,60}?(?=고\s*생각)"""),
+            Regex("""[^,;，.!?\n]{1,80}?(?:을|를)\s*예상(?=해|하여|했다|한다|하였다)"""),
+            Regex("""[^,;，.!?\n]{1,80}?항상\s+[^,;，.!?\n]{1,60}?(?=고\s*생각(?:했다|한다|하였다))"""),
         )
     }
 }
