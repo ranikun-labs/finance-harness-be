@@ -1,0 +1,5 @@
+allprojects { p ->
+    if (p.path == ':app') {
+        tasks.register('printSyntheticRuntimeClasspath') { doLast { println 'SYNTHETIC_CLASSPATH=' + sourceSets.test.runtimeClasspath.asPath } }
+    }
+}

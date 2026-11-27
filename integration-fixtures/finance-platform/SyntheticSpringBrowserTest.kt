@@ -84,6 +84,10 @@ class SyntheticSpringBrowserTest {
         val directory = Files.createTempDirectory("synthetic-spring-journal-")
         try {
             generateCertificates(directory)
+            val trust = java.security.KeyStore.getInstance("PKCS12").apply { load(null, "synthetic".toCharArray()) }
+            val ca = Files.newInputStream(directory.resolve("ca.crt")).use { java.security.cert.CertificateFactory.getInstance("X.509").generateCertificate(it) }
+            trust.setCertificateEntry("synthetic-ca", ca)
+            Files.newOutputStream(directory.resolve("trust.p12")).use { trust.store(it, "synthetic".toCharArray()) }
             val registry = JournalEvidenceRegistry()
             val callbackReads = AtomicInteger()
             val callback = tlsServer(tlsContext(directory, "finance"))
@@ -102,15 +106,27 @@ class SyntheticSpringBrowserTest {
                 }
             }
             callback.start()
-            val child = ProcessBuilder(System.getProperty("java.home") + "/bin/java", "-cp", requireNotNull(System.getProperty("bridge.test.classpath")), MtlsPlatformProcess::class.java.name).redirectError(ProcessBuilder.Redirect.INHERIT).start()
+            val platformClasspath = Files.readString(java.nio.file.Path.of(requireNotNull(System.getenv("PLATFORM_SYNTHETIC_CLASSPATH_FILE")))).lineSequence()
+                .single { it.startsWith("SYNTHETIC_CLASSPATH=") }.removePrefix("SYNTHETIC_CLASSPATH=")
+            val child = ProcessBuilder(System.getProperty("java.home") + "/bin/java", "-cp", platformClasspath, "com.ranikunlabs.platform.core.sharedai.SyntheticJournalPlatformServer").redirectError(ProcessBuilder.Redirect.INHERIT).start()
             val writer = child.outputStream.bufferedWriter()
-            val config = bridgeJson.createObjectNode(); config.put("directory", directory.toString()); config.put("callback", "https://127.0.0.1:${callback.address.port}/resolve")
-            writer.write(bridgeJson.writeValueAsString(config)); writer.newLine(); writer.flush()
-            val endpoint = URI("https://127.0.0.1:${child.inputStream.bufferedReader().readLine().toInt()}/execute")
+            try {
+            writer.write(directory.toString()); writer.newLine(); writer.write("https://127.0.0.1:${callback.address.port}/resolve"); writer.newLine(); writer.flush()
+            val childOutput = child.inputStream.bufferedReader()
+            val ready = java.util.concurrent.CompletableFuture.supplyAsync {
+                childOutput.lineSequence().firstOrNull { it.startsWith("SYNTHETIC_PLATFORM_READY ") }
+            }.get(30, TimeUnit.SECONDS)
+            val endpoint = URI("https://127.0.0.1:${requireNotNull(ready).substringAfterLast(' ').toInt()}/internal/shared-ai/v1/executions")
             val tlsHttp = tlsClient(tlsContext(directory, "finance"))
+            val wrongPeer = tlsClient(tlsContext(directory, "unprivileged"))
+            val deniedRequest = HttpRequest.newBuilder(endpoint).header("Content-Type", "application/json").POST(HttpRequest.BodyPublishers.ofString("{" )).build()
+            assertThat(wrongPeer.send(deniedRequest, HttpResponse.BodyHandlers.discarding()).statusCode()).isEqualTo(403)
+            assertThat(callbackReads.get()).isZero()
             val codec = FinanceSharedAiHttpClient(URI("http://127.0.0.1:1"))
             val toWire = codec.javaClass.declaredMethods.single { it.name == "toWireRequest" }.also { it.isAccessible = true }
             val parse = codec.javaClass.declaredMethods.single { it.name == "parseOutcome" }.also { it.isAccessible = true }
+            var oldReference: String? = null
+            var injectStale = false
             val syntheticPort = object : SyntheticJournalEvidencePort {
                 override val journalEvidenceRegistry = registry
                 override fun execute(request: FinanceSharedAiRequest): FinanceSharedAiOutcome {
@@ -118,7 +134,14 @@ class SyntheticSpringBrowserTest {
                     val message = HttpRequest.newBuilder(endpoint).header("X-Synthetic-Operation", "journal-review").header("Content-Type", "application/json").POST(HttpRequest.BodyPublishers.ofByteArray(body)).build()
                     val result = tlsHttp.send(message, HttpResponse.BodyHandlers.ofString())
                     check(result.statusCode() == 200)
-                    return parse.invoke(codec, result.body()) as FinanceSharedAiOutcome
+                    val current = request.context.resourceReferences.single { it.startsWith("snapshot:") }
+                    val output = if (injectStale) {
+                        val node = bridgeJson.readTree(result.body()) as tools.jackson.databind.node.ObjectNode
+                        (node.get("evidence").get("items").get(0) as tools.jackson.databind.node.ObjectNode).putArray("sourceReferences").add(requireNotNull(oldReference))
+                        bridgeJson.writeValueAsString(node)
+                    } else result.body()
+                    if (oldReference == null) oldReference = current
+                    return parse.invoke(codec, output) as FinanceSharedAiOutcome
                 }
             }
             execution.delegate = FinanceGeneralAnalysisExecutionAdapter(
@@ -169,10 +192,23 @@ class SyntheticSpringBrowserTest {
                 val output = process.inputStream.bufferedReader().readText(); check(process.exitValue() == 0) { output }; println(output.trim())
                 assertThat(unauthorized.get()).isEqualTo(1); assertThat(unauthorizedReads.get()).isZero(); assertThat(unauthorizedDispatch.get()).isZero()
                 assertThat(execution.dispatches.get()).isEqualTo(1); assertThat(callbackReads.get()).isEqualTo(1)
+                assertThat(registry.resolve(requireNotNull(oldReference))).isNull()
+                injectStale = true
+                val staleEvidence = normalHttp.send(trusted(HttpRequest.newBuilder(URI("http://127.0.0.1:$springPort/finance/journals/$journalId/synthetic-ai-review")), "synthetic-owner")
+                    .header("X-Synthetic-Journal-Revision", revision.toString()).POST(HttpRequest.BodyPublishers.noBody()).build(), HttpResponse.BodyHandlers.ofString())
+                assertThat(staleEvidence.statusCode()).isEqualTo(503)
+                assertThat(staleEvidence.body()).doesNotContain("A기업", "Synthetic note")
+                assertThat(execution.dispatches.get()).isEqualTo(2); assertThat(callbackReads.get()).isEqualTo(2)
+                println("synthetic platform gate: unauthorized peer 403 PASS; stale source rejected PASS")
                 assertThat(jdbc.queryForMap("SELECT * FROM journals WHERE id = ?", UUID.fromString(journalId))).isEqualTo(journalBefore)
                 assertThat(jdbc.queryForMap("SELECT * FROM investment_journals WHERE journal_id = ?", UUID.fromString(journalId))).isEqualTo(investmentBefore)
                 assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM journal_retrospectives", Int::class.java)).isEqualTo(reviewsBefore)
-            } finally { gateway.stop(0); writer.write("stop\n"); writer.flush(); writer.close(); if (!child.waitFor(5, TimeUnit.SECONDS)) child.destroyForcibly(); callback.stop(0) }
+            } finally { gateway.stop(0) }
+            } finally {
+                runCatching { writer.write("stop\n"); writer.flush(); writer.close() }
+                if (!child.waitFor(5, TimeUnit.SECONDS)) child.destroyForcibly()
+                callback.stop(0)
+            }
         } finally { directory.toFile().deleteRecursively() }
     }
 }
