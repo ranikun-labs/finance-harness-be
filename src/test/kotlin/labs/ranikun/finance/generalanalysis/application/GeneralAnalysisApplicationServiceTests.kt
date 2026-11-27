@@ -37,6 +37,29 @@ class GeneralAnalysisApplicationServiceTests {
     }
 
     @Test
+    fun modelEvidenceClaimsAreSuppressedOnlyAfterOriginalCandidateValidation() {
+        val setup = Harness()
+        val note = "근거에는 세 개의 구조화된 사실이 포함되어 있습니다."
+        val candidate = GeneralAnalysisCandidate("일반적인 설명입니다.", listOf("조건을 살펴봅니다."), listOf("가정을 확인합니다."), listOf("추가 자료를 확인합니다."), note)
+        setup.execution.result = GeneralAnalysisExecutionResult.Success(candidate)
+        val question = setup.service.createQuestion("What facts should I verify?")
+        setup.service.confirmChecklist(question.questionId, question.checklistId, setOf("known_facts"), true)
+        val result = setup.service.analyze(question.questionId, question.checklistId)
+        assertThat(result.status).isEqualTo(GeneralAnalysisStatus.COMPLETED)
+        assertThat(result.output).isEqualTo(candidate.copy(evidenceNote = "근거의 출처와 적용 범위는 별도로 확인해 주세요."))
+        assertThat(setup.service.findAnalysis(result.analysisId).output).isEqualTo(result.output)
+        assertThat(candidate.evidenceNote).isEqualTo(note)
+
+        val unsafe = Harness()
+        unsafe.execution.result = GeneralAnalysisExecutionResult.Success(candidate.copy(evidenceNote = "지금 매수하세요."))
+        val question2 = unsafe.service.createQuestion("What facts should I verify?")
+        unsafe.service.confirmChecklist(question2.questionId, question2.checklistId, setOf("known_facts"), true)
+        val rejected = unsafe.service.analyze(question2.questionId, question2.checklistId)
+        assertThat(rejected.status).isEqualTo(GeneralAnalysisStatus.FAILED)
+        assertThat(rejected.output).isNull()
+    }
+
+    @Test
     fun koreanEducationCompletesAndUnsafeAdditionsFailThroughService() {
         val neutral = GeneralAnalysisCandidate(
             "포트폴리오의 위험을 여러 자산에 나누는 방법을 설명합니다.",

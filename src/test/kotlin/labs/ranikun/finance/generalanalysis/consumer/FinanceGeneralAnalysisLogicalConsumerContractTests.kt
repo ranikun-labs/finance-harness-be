@@ -38,7 +38,7 @@ class FinanceGeneralAnalysisLogicalConsumerContractTests {
         val analysis = service.analyze(question.questionId, question.checklistId)
 
         assertThat(analysis.status).isEqualTo(GeneralAnalysisStatus.COMPLETED)
-        assertThat(analysis.output).isEqualTo(candidate)
+        assertThat(analysis.output).isEqualTo(candidate.copy(evidenceNote = "근거의 출처와 적용 범위는 별도로 확인해 주세요."))
         assertThat(consumer.commands).hasSize(1)
         val command = consumer.commands.single()
         assertThat(command.context).isEqualTo(fixture.context)

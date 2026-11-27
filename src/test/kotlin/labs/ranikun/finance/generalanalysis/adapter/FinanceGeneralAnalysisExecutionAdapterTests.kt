@@ -199,7 +199,7 @@ class FinanceGeneralAnalysisExecutionAdapterTests {
         val analysis = harness.service.analyze(question.questionId, question.checklistId)
 
         assertThat(analysis.status).isEqualTo(GeneralAnalysisStatus.COMPLETED)
-        assertThat(analysis.output).isEqualTo(candidate())
+        assertThat(analysis.output).isEqualTo(candidate().copy(evidenceNote = "근거의 출처와 적용 범위는 별도로 확인해 주세요."))
         assertThat(harness.order).containsExactly("policy", "lens", "context", "shared-ai", "output-validator")
 
         val riskyHarness = Harness(fixture, policyDelegate = FinanceGeneralAnalysisPolicyGuard())

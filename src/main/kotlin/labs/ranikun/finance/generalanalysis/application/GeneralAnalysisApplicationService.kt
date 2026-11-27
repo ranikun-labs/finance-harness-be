@@ -165,7 +165,9 @@ class GeneralAnalysisApplicationService(
             is GeneralAnalysisExecutionResult.Success -> if (isValid(executionResult.candidate)) {
                 analysis.copy(
                     status = GeneralAnalysisStatus.COMPLETED,
-                    output = executionResult.candidate,
+                    // Validate every original field first. The model cannot establish what its
+                    // evidence metadata means, so never persist or expose its source claim.
+                    output = executionResult.candidate.copy(evidenceNote = SAFE_EVIDENCE_NOTE),
                 )
             } else {
                 analysis.copy(status = GeneralAnalysisStatus.FAILED, output = null)
@@ -215,6 +217,7 @@ class GeneralAnalysisApplicationService(
     private fun GeneralAnalysisRecord.toView() = GeneralAnalysisView(id, status, output)
 
     private companion object {
+        const val SAFE_EVIDENCE_NOTE = "근거의 출처와 적용 범위는 별도로 확인해 주세요."
         val CHECKLIST_ITEMS = listOf(
             ChecklistItem("known_facts", "Which facts are present in the question?"),
             ChecklistItem("assumptions", "Which assumptions may affect the analysis?"),
