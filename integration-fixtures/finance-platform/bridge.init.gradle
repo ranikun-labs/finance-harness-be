@@ -1,0 +1,8 @@
+allprojects {
+    plugins.withId('org.jetbrains.kotlin.jvm') {
+        def platform = System.getenv('PLATFORM_SYNTHETIC_CHECKOUT')
+        if (!platform) throw new GradleException('PLATFORM_SYNTHETIC_CHECKOUT is required for this synthetic fixture')
+        sourceSets.test.kotlin.srcDir("${rootProject.projectDir}/integration-fixtures/finance-platform")
+        dependencies.add('testImplementation', files("${platform}/platform-core/shared-ai/build/classes/kotlin/main", "${platform}/platform-core/shared-ai/build/classes/kotlin/test"))
+    }
+}
