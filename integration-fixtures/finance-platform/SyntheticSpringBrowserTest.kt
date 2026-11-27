@@ -58,6 +58,7 @@ class SyntheticCountingJournalRead(private val delegate: JdbcJournalReadStore) :
 class SyntheticSpringBrowserConfiguration {
     @Bean @Primary fun syntheticSwitchableExecution() = SyntheticSwitchableExecution()
     @Bean @Primary fun syntheticCountingJournalRead(delegate: JdbcJournalReadStore) = SyntheticCountingJournalRead(delegate)
+    @Bean fun syntheticJournalDataPermission() = JournalReviewDataPermissionPort { owner, _, _, _ -> owner.value == "synthetic-owner" }
 }
 
 @SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT, properties = [

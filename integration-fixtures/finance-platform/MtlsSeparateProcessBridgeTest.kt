@@ -237,7 +237,7 @@ class MtlsSeparateProcessBridgeTest {
                 override fun findStudyOpenQuestions(owner: IdentityUserId, journalId: UUID) = emptyList<String>()
                 override fun findList(owner: IdentityUserId, cursor: JournalCursor?, limitPlusOne: Int, type: String?) = emptyList<JournalListRecord>()
             }
-            val service = JournalReviewApplicationService(identity, JournalReadApplicationService(identity, store), FinanceGeneralAnalysisPolicyGuard(), FinanceGeneralAnalysisExecutionAdapter(contextFactory, port), FinanceJournalReviewOutputValidator(FinanceGeneralAnalysisOutputValidator()))
+            val service = JournalReviewApplicationService(identity, JournalReadApplicationService(identity, store), FinanceGeneralAnalysisPolicyGuard(), FinanceGeneralAnalysisExecutionAdapter(contextFactory, port), FinanceJournalReviewOutputValidator(FinanceGeneralAnalysisOutputValidator()), JournalReviewDataPermissionPort { _, _, _, _ -> true })
             val uiDir = System.getenv("FINANCE_SYNTHETIC_UI_DIR")
             if (uiDir != null) {
                 val token = UUID.randomUUID().toString() + UUID.randomUUID().toString()

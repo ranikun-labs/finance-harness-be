@@ -265,6 +265,7 @@ class JournalReviewApplicationServiceTests {
                         return delegate.isValid(candidate, journal)
                     }
                 },
+                dataPermission = JournalReviewDataPermissionPort { _, _, _, _ -> true },
             )
 
             val result = service.review(journalId)
@@ -425,6 +426,46 @@ class JournalReviewApplicationServiceTests {
     }
 
     @Test
+    fun `missing or failed data permission denies before any execution`() {
+        val order = mutableListOf<String>()
+        val current = object : CurrentUserPort { override fun currentUserId() = owner }
+        val store = RecordingJournalReadStore(order, owner, true, studyRecord())
+        val execution = RecordingExecutionPort(order, GeneralAnalysisExecutionResult.Success(reviewCandidate()), null)
+        val guard = object : GeneralAnalysisPolicyGuard { override fun classify(question: String) = PolicyClassification.SAFE_GENERAL }
+        val output = FinanceJournalReviewOutputValidator(FinanceGeneralAnalysisOutputValidator())
+        val read = JournalReadApplicationService(current, store)
+        val missing = JournalReviewApplicationService(current, read, guard, execution, output)
+        assertThrows(JournalReviewUnavailableException::class.java) { missing.review(journalId) }
+        assertThat(execution.inputs).isEmpty()
+        val failed = JournalReviewApplicationService(current, read, guard, execution, output,
+            JournalReviewDataPermissionPort { _, _, _, _ -> throw IllegalStateException("synthetic failure") })
+        assertThrows(JournalReviewUnavailableException::class.java) { failed.review(journalId) }
+        assertThat(execution.inputs).isEmpty()
+    }
+
+    @Test
+    fun `data permission receives current owner journal revision and exact field set twice`() {
+        val calls = mutableListOf<List<Any>>()
+        val setup = Harness(journalRecord = studyRecord().copy(revision = 7), dataPermission = JournalReviewDataPermissionPort { actor, id, revision, fields ->
+            calls += listOf(actor, id, revision, fields); true
+        })
+        setup.service.review(journalId)
+        assertThat(calls).containsExactly(
+            listOf(owner, journalId, 7L, setOf("title", "keyContent", "openQuestions", "occurredLocalAt", "timeZone")),
+            listOf(owner, journalId, 7L, setOf("title", "keyContent", "openQuestions", "occurredLocalAt", "timeZone")),
+        )
+    }
+
+    @Test
+    fun `data permission revoked during execution discards the result`() {
+        var permitted = true
+        val setup = Harness(dataPermission = JournalReviewDataPermissionPort { _, _, _, _ -> permitted })
+        setup.onValidation = { permitted = false }
+        assertThrows(JournalReviewUnavailableException::class.java) { setup.service.review(journalId) }
+        assertThat(setup.execution.inputs).hasSize(1)
+    }
+
+    @Test
     fun `late result is discarded on changed revision deletion and account change`() {
         listOf("revision", "deleted", "account").forEach { change ->
             val setup = Harness()
@@ -496,6 +537,7 @@ class JournalReviewApplicationServiceTests {
         candidate: GeneralAnalysisCandidate = reviewCandidate(),
         executionResult: GeneralAnalysisExecutionResult = GeneralAnalysisExecutionResult.Success(candidate),
         executionFailure: Exception? = null,
+        dataPermission: JournalReviewDataPermissionPort = JournalReviewDataPermissionPort { _, _, _, _ -> true },
     ) {
         val order = mutableListOf<String>()
         var guardPrompt: String? = null
@@ -533,6 +575,7 @@ class JournalReviewApplicationServiceTests {
             policyGuard = policyGuard,
             executionPort = execution,
             outputValidator = outputValidator,
+            dataPermission = dataPermission,
         )
     }
 

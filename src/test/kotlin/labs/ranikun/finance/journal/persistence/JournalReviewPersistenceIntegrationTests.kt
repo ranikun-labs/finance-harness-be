@@ -98,6 +98,7 @@ class JournalReviewPersistenceIntegrationTests {
             policyGuard = policyGuard,
             executionPort = executionPort,
             outputValidator = outputValidator,
+            dataPermission = labs.ranikun.finance.journal.application.JournalReviewDataPermissionPort { _, _, _, _ -> true },
         )
 
         val first = service.review(journalId)

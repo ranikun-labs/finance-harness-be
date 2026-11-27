@@ -97,7 +97,7 @@ class SyntheticBridgeTest {
                 override fun findStudyOpenQuestions(owner: IdentityUserId, journalId: UUID) = emptyList<String>()
                 override fun findList(owner: IdentityUserId, cursor: JournalCursor?, limitPlusOne: Int, type: String?) = emptyList<JournalListRecord>()
             }
-            val service = JournalReviewApplicationService(identity, JournalReadApplicationService(identity, store), FinanceGeneralAnalysisPolicyGuard(), executionPort, FinanceJournalReviewOutputValidator(FinanceGeneralAnalysisOutputValidator()))
+            val service = JournalReviewApplicationService(identity, JournalReadApplicationService(identity, store), FinanceGeneralAnalysisPolicyGuard(), executionPort, FinanceJournalReviewOutputValidator(FinanceGeneralAnalysisOutputValidator()), JournalReviewDataPermissionPort { _, _, _, _ -> true })
             val output = service.review(journalId)
             assertThat(output.summary).contains("A기업", "조급함")
             assertThat(output.evidenceNote).contains("revision 4")

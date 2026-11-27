@@ -189,6 +189,7 @@ class FinanceSharedAiHttpClientTests {
                 policyGuard = FinanceGeneralAnalysisPolicyGuard(),
                 executionPort = executionPort,
                 outputValidator = reviewOutputValidator,
+                dataPermission = labs.ranikun.finance.journal.application.JournalReviewDataPermissionPort { _, _, _, _ -> true },
             )
 
             assertThatThrownBy { service.review(reviewJournalId) }

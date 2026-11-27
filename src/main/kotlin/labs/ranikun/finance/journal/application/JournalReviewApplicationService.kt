@@ -17,6 +17,14 @@ import java.util.UUID
 class JournalReviewUnavailableException : IllegalStateException("Journal review could not be completed.")
 class JournalReviewRevisionConflictException : IllegalStateException("Journal review revision is stale.")
 
+/** Product-owned data-use decision; no production policy is registered or implied. */
+fun interface JournalReviewDataPermissionPort {
+    fun permits(owner: labs.ranikun.finance.identity.application.IdentityUserId, journalId: UUID, revision: Long, fields: Set<String>): Boolean
+}
+private object DenyJournalReviewDataPermission : JournalReviewDataPermissionPort {
+    override fun permits(owner: labs.ranikun.finance.identity.application.IdentityUserId, journalId: UUID, revision: Long, fields: Set<String>) = false
+}
+
 /**
  * Executes one selected Journal review in memory. This use case is local/test only and deliberately
  * has no review store, Journal mutation port, controller, or public response DTO.
@@ -29,6 +37,7 @@ class JournalReviewApplicationService(
     private val policyGuard: GeneralAnalysisPolicyGuard,
     private val executionPort: GeneralAnalysisExecutionPort,
     private val outputValidator: JournalReviewOutputValidator,
+    private val dataPermission: JournalReviewDataPermissionPort = DenyJournalReviewDataPermission,
 ) {
     fun review(journalId: UUID, expectedRevision: Long? = null): GeneralAnalysisCandidate {
         val owner = try {
@@ -41,11 +50,6 @@ class JournalReviewApplicationService(
         // foreign or absent Journal follows the same not-found behavior and stops before the guard.
         val journal = journalReadApplicationService.findDetailForOwner(owner, journalId)
         if (expectedRevision != null && journal.revision != expectedRevision) throw JournalReviewRevisionConflictException()
-        val prompt = try {
-            promptFor(journal)
-        } catch (_: Exception) {
-            throw JournalReviewUnavailableException()
-        }
         val classification = try {
             policyGuard.classify(REVIEW_POLICY_INTENT)
         } catch (_: Exception) {
@@ -60,6 +64,12 @@ class JournalReviewApplicationService(
         val fields = when (journal) {
             is JournalDetail.Investment -> setOf("assetName", "action", "reasoning", "emotion", "occurredLocalAt", "timeZone")
             is JournalDetail.Study -> setOf("title", "keyContent", "openQuestions", "occurredLocalAt", "timeZone")
+        }
+        if (!hasDataPermission(owner, journalId, journal.revision, fields)) throw JournalReviewUnavailableException()
+        val prompt = try {
+            promptFor(journal)
+        } catch (_: Exception) {
+            throw JournalReviewUnavailableException()
         }
         val binding = JournalEvidenceBinding(snapshotReference, journalId, journal.revision, requestId, fields, sha256(prompt))
         val executionResult = try {
@@ -99,7 +109,7 @@ class JournalReviewApplicationService(
         } catch (_: Exception) {
             throw JournalReviewUnavailableException()
         }
-        if (current != journal) throw JournalReviewUnavailableException()
+        if (current != journal || !hasDataPermission(owner, journalId, current.revision, fields)) throw JournalReviewUnavailableException()
         return renderKorean(journal)
     }
 
@@ -147,6 +157,10 @@ class JournalReviewApplicationService(
         val quoted = JOURNAL_FIELDS_MAPPER.writeValueAsString(fragment)
         return "확인되지 않은 사용자 가정 인용: $field=$quoted. 이 기록만으로 성립 여부를 확인할 수 없습니다."
     }
+
+    private fun hasDataPermission(owner: labs.ranikun.finance.identity.application.IdentityUserId, journalId: UUID, revision: Long, fields: Set<String>): Boolean = try {
+        dataPermission.permits(owner, journalId, revision, fields)
+    } catch (_: Exception) { false }
 
     private fun sha256(value: String): String = java.security.MessageDigest.getInstance("SHA-256")
         .digest(value.toByteArray(Charsets.UTF_8)).joinToString("") { "%02x".format(it) }
