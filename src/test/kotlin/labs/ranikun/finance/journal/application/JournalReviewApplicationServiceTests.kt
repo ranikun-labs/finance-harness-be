@@ -536,6 +536,17 @@ class JournalReviewApplicationServiceTests {
     }
 
     @Test
+    fun `questions are not affirmative investment or study premises`() {
+        listOf("실적 개선을 예상했다?", "실적 개선을 예상했다!?").forEach { source ->
+            val result = Harness(journalRecord = investmentRecord("buy", source), candidate = actionRecordedFactCandidate("buy", source)).service.review(journalId)
+            assertThat(result.assumptions).describedAs(source).containsExactly("정해진 표현에서 확인된 가정 없음.")
+        }
+        val study = "금리가 내리면 장기채 가격이 항상 오른다고 생각했다?"
+        val result = Harness(journalRecord = studyRecord().copy(keyContent = study), candidate = reviewCandidate(keyContent = study)).service.review(journalId)
+        assertThat(result.assumptions).containsExactly("정해진 표현에서 확인된 가정 없음.")
+    }
+
+    @Test
     fun `negated study belief is not affirmative`() {
         val source = "금리가 내리면 장기채 가격이 항상 오른다고 생각하지 않았다."
         val result = Harness(journalRecord = studyRecord().copy(keyContent = source), candidate = reviewCandidate(keyContent = source)).service.review(journalId)
