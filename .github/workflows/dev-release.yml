@@ -61,6 +61,7 @@ jobs:
 
   release:
     needs: test
+    if: ${{ !cancelled() && needs.test.result == 'success' }}
     permissions:
       contents: read
       id-token: write
