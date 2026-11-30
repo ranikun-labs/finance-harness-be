@@ -1,0 +1,27 @@
+name: RPL-138 isolated synthetic candidate check
+on:
+  push:
+    branches: [review/rpl138-e52830a-ci]
+permissions:
+  contents: read
+jobs:
+  synthetic:
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: e52830a1c47e915bf29442cb80777b54299c290f
+          persist-credentials: false
+      - name: Verify exact candidate
+        run: test "$(git rev-parse HEAD)" = e52830a1c47e915bf29442cb80777b54299c290f
+      - uses: actions/setup-java@cf277c60eb25467037889841efdb72551f06f6c3
+        with:
+          distribution: temurin
+          java-version: '21'
+      - name: Run synthetic Journal and execution boundary tests
+        run: >-
+          ./gradlew test --no-daemon --stacktrace --console=plain
+          --tests 'labs.ranikun.finance.journal.application.JournalReviewApplicationServiceTests'
+          --tests 'labs.ranikun.finance.journal.persistence.JournalReviewPersistenceIntegrationTests'
+          --tests 'labs.ranikun.finance.generalanalysis.adapter.FinanceGeneralAnalysisExecutionAdapterTests'
