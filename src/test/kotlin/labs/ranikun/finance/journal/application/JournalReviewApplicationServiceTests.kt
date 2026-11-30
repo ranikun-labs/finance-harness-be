@@ -526,6 +526,16 @@ class JournalReviewApplicationServiceTests {
     }
 
     @Test
+    fun `denied embedded claims are not affirmative premises`() {
+        val investment = "실적 개선을 예상했다는 주장은 사실이 아니다."
+        val investmentResult = Harness(journalRecord = investmentRecord("buy", investment), candidate = actionRecordedFactCandidate("buy", investment)).service.review(journalId)
+        assertThat(investmentResult.assumptions).containsExactly("정해진 표현에서 확인된 가정 없음.")
+        val study = "금리가 내리면 장기채 가격이 항상 오른다고 생각했다는 주장은 사실이 아니다."
+        val studyResult = Harness(journalRecord = studyRecord().copy(keyContent = study), candidate = reviewCandidate(keyContent = study)).service.review(journalId)
+        assertThat(studyResult.assumptions).containsExactly("정해진 표현에서 확인된 가정 없음.")
+    }
+
+    @Test
     fun `negated study belief is not affirmative`() {
         val source = "금리가 내리면 장기채 가격이 항상 오른다고 생각하지 않았다."
         val result = Harness(journalRecord = studyRecord().copy(keyContent = source), candidate = reviewCandidate(keyContent = source)).service.review(journalId)
