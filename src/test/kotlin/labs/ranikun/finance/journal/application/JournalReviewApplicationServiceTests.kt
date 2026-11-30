@@ -56,6 +56,19 @@ class JournalReviewApplicationServiceTests {
     }
 
     @Test
+    fun `model cannot claim excluded emotion or timestamp as its evidence`() {
+        val journal = investmentRecord("buy", "합성 판단").copy(emotion = "PRIVATE_EMOTION_SENTINEL")
+        val base = actionRecordedFactCandidate("buy", journal.reasoning!!)
+        listOf(
+            "Recorded facts: emotion field equals \"PRIVATE_EMOTION_SENTINEL\".",
+            "Recorded facts: occurredLocalAt field equals \"2026-11-04T10:30\".",
+        ).forEach { statement ->
+            val setup = Harness(journalRecord = journal, candidate = base.copy(summary = statement))
+            assertThrows(JournalReviewUnavailableException::class.java) { setup.service.review(journalId) }
+        }
+    }
+
+    @Test
     fun `selected owner scoped journal is reviewed after policy and output checks without write ports`() {
         val setup = Harness()
 
