@@ -62,8 +62,8 @@ class JournalReviewApplicationService(
         val requestId = UUID.randomUUID()
         val snapshotReference = "snapshot:${UUID.randomUUID()}"
         val fields = when (journal) {
-            is JournalDetail.Investment -> setOf("assetName", "action", "reasoning", "emotion", "occurredLocalAt", "timeZone")
-            is JournalDetail.Study -> setOf("title", "keyContent", "openQuestions", "occurredLocalAt", "timeZone")
+            is JournalDetail.Investment -> setOf("assetName", "action", "reasoning")
+            is JournalDetail.Study -> setOf("title", "keyContent", "openQuestions")
         }
         if (!hasDataPermission(owner, journalId, journal.revision, fields)) throw JournalReviewUnavailableException()
         val prompt = try {
@@ -171,17 +171,12 @@ class JournalReviewApplicationService(
                 "assetName" to journal.assetName,
                 "action" to journal.action,
                 "reasoning" to journal.reasoning,
-                "emotion" to journal.emotion,
-                "occurredLocalAt" to journal.occurredLocalAt.toString(),
-                "timeZone" to journal.timeZone,
             )
 
             is JournalDetail.Study -> linkedMapOf(
                 "title" to journal.title,
                 "keyContent" to journal.keyContent,
                 "openQuestions" to journal.openQuestions,
-                "occurredLocalAt" to journal.occurredLocalAt.toString(),
-                "timeZone" to journal.timeZone,
             )
         }
         val encodedFields = JOURNAL_FIELDS_MAPPER.writeValueAsString(fields)

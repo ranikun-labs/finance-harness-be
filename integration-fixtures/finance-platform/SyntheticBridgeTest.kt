@@ -31,7 +31,7 @@ class SyntheticBridgeTest {
         var tamperSource = false
         val owner = IdentityUserId("synthetic-owner")
         val journalId = UUID.fromString("43000000-0000-4000-8000-000000000001")
-        val interpretation = """{"summary":"Recorded facts: action field equals \"buy\".","observations":["User-provided reasoning: reasoning field equals \"Synthetic note\"."],"assumptions":["Possible assumptions: The Journal may omit context that could affect how its fields are understood."],"nextChecks":["Missing evidence/checks: No separately cited external source is attached to this Journal.","Neutral next question: Which Journal field would you like to clarify?"],"evidenceNote":"Evidence: Journal fields assetName, action, reasoning, emotion, occurredLocalAt, timeZone; Journal is the only source."}"""
+        val interpretation = """{"summary":"Recorded facts: action field equals \"buy\".","observations":["User-provided reasoning: reasoning field equals \"Synthetic note\"."],"assumptions":["Possible assumptions: The Journal may omit context that could affect how its fields are understood."],"nextChecks":["Missing evidence/checks: No separately cited external source is attached to this Journal.","Neutral next question: Which Journal field would you like to clarify?"],"evidenceNote":"Evidence: Journal fields assetName, action, reasoning; Journal is the only source."}"""
         val tool = SyntheticFinanceJournalProductTool { ref -> registry.resolve(ref)?.let { b ->
             SyntheticJournalSnapshot(b.reference, b.requestId.toString(), "journal:${b.journalId}", b.revision, b.allowedFields)
         } }

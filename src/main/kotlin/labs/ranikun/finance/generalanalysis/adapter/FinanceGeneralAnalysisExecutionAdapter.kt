@@ -285,8 +285,8 @@ class FinanceGeneralAnalysisExecutionAdapter(
         const val JOURNAL_REVIEW_LENS_REF = "journal-review"
         const val SHARED_AI_CONTEXT_VERSION = "1"
         val JOURNAL_FIELD_SETS = setOf(
-            setOf("assetName", "action", "reasoning", "emotion", "occurredLocalAt", "timeZone"),
-            setOf("title", "keyContent", "openQuestions", "occurredLocalAt", "timeZone"),
+            setOf("assetName", "action", "reasoning"),
+            setOf("title", "keyContent", "openQuestions"),
         )
         val CHECKLIST_ITEM_IDS = setOf("known_facts", "assumptions", "missing_context")
         val EVIDENCE_KINDS = setOf("STRUCTURED_PRODUCT_FACT", "RETRIEVED_CONTENT", "MODEL_INTERPRETATION")

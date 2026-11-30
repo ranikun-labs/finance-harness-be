@@ -521,7 +521,7 @@ class FinanceGeneralAnalysisExecutionAdapterTests {
         return GeneralAnalysisExecutionInput(IdentityUserId(owner), requestId, question, emptySet(), GeneralAnalysisLens.JOURNAL_REVIEW,
             setOf("journal:$journalId", ref), true, true,
             labs.ranikun.finance.generalanalysis.application.JournalEvidenceBinding(ref, journalId, 0, requestId,
-                setOf("title", "keyContent", "openQuestions", "occurredLocalAt", "timeZone"), hash))
+                setOf("title", "keyContent", "openQuestions"), hash))
     }
 
     private fun candidate() = GeneralAnalysisCandidate(

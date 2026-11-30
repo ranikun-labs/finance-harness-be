@@ -87,7 +87,7 @@ class JournalReviewPersistenceIntegrationTests {
                             "Missing evidence/checks: No separately cited external source is attached to this Journal.",
                             "Neutral next question: Which Journal field would you like to clarify?",
                         ),
-                        evidenceNote = "Evidence: Journal fields title, keyContent, openQuestions, occurredLocalAt, timeZone; Journal is the only source.",
+                        evidenceNote = "Evidence: Journal fields title, keyContent, openQuestions; Journal is the only source.",
                     ),
                 )
             }

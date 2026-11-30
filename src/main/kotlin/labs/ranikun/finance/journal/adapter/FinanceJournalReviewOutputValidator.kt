@@ -77,17 +77,12 @@ class FinanceJournalReviewOutputValidator(
             "assetName" to journal.assetName,
             "action" to journal.action,
             "reasoning" to journal.reasoning,
-            "emotion" to journal.emotion,
-            "occurredLocalAt" to journal.occurredLocalAt.toString(),
-            "timeZone" to journal.timeZone,
         )
 
         is JournalDetail.Study -> listOf(
             "title" to journal.title,
             "keyContent" to journal.keyContent,
             "openQuestions" to journal.openQuestions,
-            "occurredLocalAt" to journal.occurredLocalAt.toString(),
-            "timeZone" to journal.timeZone,
         )
     }
 
