@@ -35,6 +35,51 @@ class JournalReviewApplicationServiceTests {
     private val owner = IdentityUserId("synthetic-owner-a")
 
     @Test
+    fun `study actual shared ai http wire contains only allowed journal fields`() {
+        val record = studyRecord().copy(
+            title = "STUDY_TITLE_SENTINEL",
+            keyContent = "STUDY_CONTENT_SENTINEL",
+            openQuestions = listOf("STUDY_QUESTION_SENTINEL"),
+            timeZone = "PRIVATE_ZONE_SENTINEL",
+            occurredLocalAt = LocalDateTime.parse("2031-02-03T04:05:06"),
+        )
+        val setup = Harness(journalRecord = record, candidate = reviewCandidate(title = record.title!!, keyContent = record.keyContent!!))
+        setup.service.review(journalId)
+        val input = setup.execution.inputs.single()
+        val binding = input.journalEvidenceBinding!!
+        val captured = java.util.concurrent.atomic.AtomicReference<String>()
+        val server = com.sun.net.httpserver.HttpServer.create(java.net.InetSocketAddress("127.0.0.1", 0), 0)
+        server.createContext("/") { exchange ->
+            captured.set(exchange.requestBody.bufferedReader().use { it.readText() })
+            exchange.sendResponseHeaders(503, -1)
+            exchange.close()
+        }
+        server.start()
+        val registry = labs.ranikun.finance.generalanalysis.adapter.JournalEvidenceRegistry()
+        try {
+            val port = object : labs.ranikun.finance.generalanalysis.adapter.SyntheticJournalEvidencePort {
+                override val journalEvidenceRegistry = registry
+                override fun execute(request: FinanceSharedAiRequest): labs.ranikun.finance.generalanalysis.application.FinanceSharedAiOutcome {
+                    assertThat(registry.resolve(binding.reference)).isEqualTo(binding)
+                    return labs.ranikun.finance.generalanalysis.adapter.FinanceSharedAiHttpClient(java.net.URI("http://127.0.0.1:${server.address.port}")).execute(request)
+                }
+            }
+            val factory = FinanceExecutionContextFactory { actor, refs, request ->
+                FinanceSharedAiRequestContext("finance", "tenant:synthetic-test", refs, actor.value, request, null, null)
+            }
+            val result = FinanceGeneralAnalysisExecutionAdapter(factory, port).execute(input)
+            assertThat(result).isEqualTo(GeneralAnalysisExecutionResult.TechnicalFailure)
+            assertThat(registry.resolve(binding.reference)).isNull()
+            val wire = captured.get()
+            assertThat(wire).isNotBlank().doesNotContain("PRIVATE_ZONE_SENTINEL", "2031-02-03", "occurredLocalAt", "timeZone", "emotion")
+            val query = JsonMapper.builder().build().readTree(wire).get("query").stringValue()
+            val fieldsJson = query.substringAfter("Journal field values (JSON): ").substringBefore('\n')
+            val mapper = JsonMapper.builder().build()
+            assertThat(mapper.readTree(fieldsJson)).isEqualTo(mapper.readTree("""{"title":"STUDY_TITLE_SENTINEL","keyContent":"STUDY_CONTENT_SENTINEL","openQuestions":["STUDY_QUESTION_SENTINEL"]}"""))
+        } finally { server.stop(0) }
+    }
+
+    @Test
     fun `outbound journal inputs omit local emotion time and zone while local render retains them`() {
         val investment = investmentRecord("buy", "합성 판단").copy(emotion = "PRIVATE_EMOTION_SENTINEL", timeZone = "PRIVATE_ZONE_SENTINEL", occurredLocalAt = LocalDateTime.parse("2031-02-03T04:05:06"))
         val setup = Harness(journalRecord = investment, candidate = actionRecordedFactCandidate("buy", investment.reasoning!!))
