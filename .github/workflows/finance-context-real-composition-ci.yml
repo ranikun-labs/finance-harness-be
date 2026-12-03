@@ -1,0 +1,42 @@
+name: Finance Context real service synthetic composition
+on:
+  push:
+    branches: [review/finance-context-real-composition-ci]
+permissions:
+  contents: read
+jobs:
+  characterization:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - name: Checkout pinned synthetic source
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: c9237fde63c77cbcb28bc707708325c331e1a45e
+          fetch-depth: 2
+          persist-credentials: false
+      - name: Verify source and baseline
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = c9237fde63c77cbcb28bc707708325c331e1a45e
+          test "$(git rev-parse HEAD^{tree})" = 25f98133a08a4e1721c8a9dfa03c6307bd96ea6e
+          test "$(git rev-parse HEAD^1)" = 805ab521331835b6283d21f3d0a8df266af271ce
+      - uses: actions/setup-java@cf277c60eb25467037889841efdb72551f06f6c3
+        with:
+          distribution: temurin
+          java-version: '21'
+      - name: Run real service characterization
+        run: ./gradlew test --tests 'labs.ranikun.finance.conversation.context.ScopedRealServiceCompositionTests' --no-daemon --console=plain
+      - name: Assert exact JUnit results
+        if: always()
+        shell: bash
+        run: |
+          python3 - <<'PY'
+          import pathlib, xml.etree.ElementTree as ET
+          p=pathlib.Path('build/test-results/test/TEST-labs.ranikun.finance.conversation.context.ScopedRealServiceCompositionTests.xml')
+          if not p.is_file(): raise SystemExit('expected XML missing')
+          root=ET.parse(p).getroot()
+          result={k:int(root.attrib.get(k,0)) for k in ('tests','failures','errors','skipped')}
+          print('characterization',result)
+          if result != {'tests':7,'failures':0,'errors':0,'skipped':0}: raise SystemExit('unexpected results')
+          PY
