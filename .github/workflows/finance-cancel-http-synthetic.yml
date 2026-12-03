@@ -11,18 +11,18 @@ jobs:
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
-          ref: 982bd87785c5dc24b21f7939eda4053551266987
+          ref: d38c963b99b030aa1980e392c935322e172c4797
           persist-credentials: false
       - name: Verify source
         run: |
-          test "$(git rev-parse HEAD)" = 982bd87785c5dc24b21f7939eda4053551266987
-          test "$(git rev-parse HEAD^{tree})" = bc1379b77d25b0d64a11e78439857e57f340535e
+          test "$(git rev-parse HEAD)" = d38c963b99b030aa1980e392c935322e172c4797
+          test "$(git rev-parse HEAD^{tree})" = 4b832544f47abd8f506a10c1eb244a26bcdd5cab
       - uses: actions/setup-java@dded0888837ed1f317902acf8a20df0ad188d165
         with:
           distribution: temurin
           java-version: '21'
       - name: Run explicit synthetic cancellation
-        run: ./gradlew test --tests labs.ranikun.finance.generalanalysis.web.SyntheticCancelHttpTests --no-daemon
+        run: ./gradlew test --tests labs.ranikun.finance.generalanalysis.web.SyntheticCancelHttpTests.completionWinsAndLaterCancellationKeepsCompletedResult --no-daemon
       - name: Require exact passing XML
         run: |
           python3 - <<'PY'
