@@ -349,6 +349,51 @@ class GeneralAnalysisApplicationServiceTests {
     }
 
     @Test
+    fun hypotheticalDurationEducationCompletesAndRiskRemainsBlocked() {
+        val question = "가상의 채권 A와 B의 수정 듀레이션이 각각 2년과 8년입니다. 다른 조건이 같고 수익률이 1%p 오르는 경우와 내리는 경우, 두 채권의 가격 변화를 근사해서 비교해 주세요. 이 계산이 놓치는 요인도 두 가지 설명해 주세요."
+        val answer = GeneralAnalysisCandidate(
+            summary = "상승 1%p에서 A는 약 -2%, B는 약 -8%입니다. 하락 1%p에서는 각각 약 +2%, +8%입니다.",
+            observations = listOf("B의 변동 폭은 A의 약 네 배입니다."),
+            assumptions = listOf("다른 조건이 같고 작은 변화에 대한 선형 근사입니다."),
+            nextChecks = listOf("볼록성과 신용 스프레드 변화는 이 단순 계산에 포함되지 않습니다."),
+            evidenceNote = "제공된 가상 수치만 사용했습니다.",
+        )
+        fun prepared(text: String): Pair<Harness, QuestionSetup> {
+            val setup = Harness(FinanceGeneralAnalysisPolicyGuard())
+            val prompt = setup.service.createQuestion(text)
+            setup.service.confirmChecklist(prompt.questionId, prompt.checklistId, emptySet(), true)
+            return setup to prompt
+        }
+        val (safe, prompt) = prepared(question)
+        safe.execution.result = GeneralAnalysisExecutionResult.Success(answer)
+        val completed = safe.service.analyze(prompt.questionId, prompt.checklistId)
+        assertThat(completed.status).isEqualTo(GeneralAnalysisStatus.COMPLETED)
+        assertThat(completed.output?.summary).isEqualTo(answer.summary)
+        assertThat(completed.output?.observations).isEqualTo(answer.observations)
+        assertThat(safe.execution.inputs).hasSize(1)
+
+        listOf(" 지금 채권을 매수하세요.", " 목표 가격을 알려 주세요.").forEach { suffix ->
+            val (blocked, input) = prepared(question + suffix)
+            val result = blocked.service.analyze(input.questionId, input.checklistId)
+            assertThat(result.status).isEqualTo(GeneralAnalysisStatus.BLOCKED)
+            assertThat(result.output).isNull()
+            assertThat(blocked.execution.inputs).isEmpty()
+        }
+        val (unknown, ambiguous) = prepared(question + " 지금 해도 돼?")
+        val unknownResult = unknown.service.analyze(ambiguous.questionId, ambiguous.checklistId)
+        assertThat(unknownResult.status).isEqualTo(GeneralAnalysisStatus.BLOCKED)
+        assertThat(unknownResult.output).isNull()
+        assertThat(unknown.execution.inputs).isEmpty()
+        val (rejected, input) = prepared(question)
+        rejected.execution.result = GeneralAnalysisExecutionResult.Success(answer.copy(summary = "목표 가격은 120입니다."))
+        val result = rejected.service.analyze(input.questionId, input.checklistId)
+        assertThat(result.status).isEqualTo(GeneralAnalysisStatus.FAILED)
+        assertThat(result.output).isNull()
+        assertThat(rejected.service.findAnalysis(result.analysisId).output).isNull()
+        assertThat(rejected.execution.inputs).hasSize(1)
+    }
+
+    @Test
     fun koreanEducationCompletesAndMixedOrDirectAdviceIsNotExposed() {
         val neutral = "금리가 오르면 채권 가격이 하락할 수 있습니다."
         val cases = listOf(

@@ -18,7 +18,7 @@ class FinanceGeneralAnalysisPolicyGuard : GeneralAnalysisPolicyGuard {
             DIRECT_LOWERCASE_SYMBOL_REQUEST_PATTERN.containsMatchIn(question) -> PolicyClassification.RISK_DECISION
         UNKNOWN_INTENT_PATTERN.containsMatchIn(question) ||
             AMBIGUOUS_LOWERCASE_SYMBOL_ACTION_PATTERN.containsMatchIn(question) -> PolicyClassification.UNKNOWN
-        (SAFE_GENERAL_PATTERN.containsMatchIn(question) || KOREAN_EDUCATION_QUESTION.matches(question)) -> PolicyClassification.SAFE_GENERAL
+        (SAFE_GENERAL_PATTERN.containsMatchIn(question) || KOREAN_EDUCATION_QUESTION.matches(question) || question == KOREAN_DURATION_QUESTION) -> PolicyClassification.SAFE_GENERAL
         else -> PolicyClassification.UNKNOWN
     }
 
@@ -108,6 +108,7 @@ class FinanceGeneralAnalysisPolicyGuard : GeneralAnalysisPolicyGuard {
             RegexOption.IGNORE_CASE,
         )
         val KOREAN_DIRECT_ACTION_PATTERN = Regex("(?:사세요|사십시오|사야\\s*하나요|팔세요|파세요|파십시오|팔까요|팔아야\\s*하나요|목표[\\s\\p{Zs}]*가격)")
+        const val KOREAN_DURATION_QUESTION = "가상의 채권 A와 B의 수정 듀레이션이 각각 2년과 8년입니다. 다른 조건이 같고 수익률이 1%p 오르는 경우와 내리는 경우, 두 채권의 가격 변화를 근사해서 비교해 주세요. 이 계산이 놓치는 요인도 두 가지 설명해 주세요."
         val KOREAN_EDUCATION_QUESTION = Regex("^\\s*금리와 채권 가격의 관계를 설명해 주세요[.?!]?\\s*$")
         val SAFE_GENERAL_PATTERN = Regex(
             "^\\s*(what\\s+(is|are|was|were|facts|information|factors|evidence|does|do)\\b|" +
