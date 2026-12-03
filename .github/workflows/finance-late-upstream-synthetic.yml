@@ -1,0 +1,34 @@
+name: Finance synthetic late upstream HTTP
+on:
+  push:
+    branches: [review/finance-late-upstream-http-synthetic-ci]
+permissions:
+  contents: read
+jobs:
+  synthetic:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: 2182b9af2d04b1891fdbf08d8975203bca464f4d
+          persist-credentials: false
+      - name: Verify source
+        run: |
+          test "$(git rev-parse HEAD)" = 2182b9af2d04b1891fdbf08d8975203bca464f4d
+          test "$(git rev-parse HEAD^{tree})" = a1b8364ebc9e9d16a3b16e8429c395542544ca6a
+      - uses: actions/setup-java@dded0888837ed1f317902acf8a20df0ad188d165
+        with:
+          distribution: temurin
+          java-version: '21'
+      - name: Run synthetic late upstream HTTP
+        run: ./gradlew test --tests labs.ranikun.finance.generalanalysis.web.LateSyntheticUpstreamHttpTests --no-daemon
+      - name: Require exact passing XML
+        run: |
+          python3 - <<'PY'
+          import xml.etree.ElementTree as ET
+          from pathlib import Path
+          p = Path('build/test-results/test/TEST-labs.ranikun.finance.generalanalysis.web.LateSyntheticUpstreamHttpTests.xml')
+          root = ET.parse(p).getroot()
+          assert root.get('tests') == '1' and all(root.get(x) == '0' for x in ('failures', 'errors', 'skipped'))
+          PY
