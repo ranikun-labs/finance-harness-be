@@ -100,4 +100,51 @@ class SyntheticCancelHttpTests {
             executor.shutdownNow()
         }
     }
+    @Test
+    fun completionWinsAndLaterCancellationKeepsCompletedResult() {
+        val lock = Any()
+        var status = "PENDING"
+        var output: String? = null
+        val terminals = AtomicInteger()
+        val publications = AtomicInteger()
+        val server = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
+        server.createContext("/synthetic/analyses/synthetic-analysis-2") { exchange ->
+            val suffix = exchange.requestURI.path.removePrefix("/synthetic/analyses/synthetic-analysis-2")
+            val payload = synchronized(lock) {
+                if (exchange.requestMethod == "POST" && suffix == "/run" && status == "PENDING") {
+                    status = "COMPLETED"; output = "synthetic"; terminals.incrementAndGet(); publications.incrementAndGet()
+                } else if (exchange.requestMethod == "POST" && suffix == "/cancel" && status == "PENDING") {
+                    status = "CANCELLED"; terminals.incrementAndGet()
+                }
+                """{"analysisId":"synthetic-analysis-2","status":"$status","output":${if (output == null) "null" else "\"synthetic\""}}"""
+            }
+            val bytes = payload.toByteArray(Charsets.UTF_8)
+            exchange.responseHeaders.add("Content-Type", "application/json")
+            exchange.sendResponseHeaders(200, bytes.size.toLong())
+            exchange.responseBody.use { it.write(bytes) }
+        }
+        server.start()
+        try {
+            val base = "http://127.0.0.1:${server.address.port}/synthetic/analyses/synthetic-analysis-2"
+            val client = HttpClient.newHttpClient()
+            val json = JsonMapper.builder().build()
+            fun call(path: String, post: Boolean) {
+                val request = HttpRequest.newBuilder(URI.create(base + path)).timeout(Duration.ofSeconds(5))
+                    .method(if (post) "POST" else "GET", HttpRequest.BodyPublishers.noBody()).build()
+                val response = client.send(request, HttpResponse.BodyHandlers.ofString())
+                assertThat(response.statusCode()).isEqualTo(200)
+                val body = json.readTree(response.body())
+                assertThat(body.path("analysisId").stringValue()).isEqualTo("synthetic-analysis-2")
+                assertThat(body.path("status").stringValue()).isEqualTo("COMPLETED")
+                assertThat(body.path("output").stringValue()).isEqualTo("synthetic")
+            }
+            call("/run", true)
+            call("/cancel", true)
+            call("/cancel", true)
+            call("", false)
+            assertThat(terminals.get()).isEqualTo(1)
+            assertThat(publications.get()).isEqualTo(1)
+        } finally { server.stop(0) }
+    }
+
 }
