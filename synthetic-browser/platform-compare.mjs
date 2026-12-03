@@ -1,10 +1,14 @@
 import assert from 'node:assert/strict';
 import {readFile} from 'node:fs/promises';
 const browser=JSON.parse(await readFile(process.env.FINANCE_BROWSER_RESULT_FILE,'utf8'));
-const platform=JSON.parse(await readFile(process.env.FINANCE_PLATFORM_RESULT_FILE,'utf8'));
+const lines=(await readFile(process.env.FINANCE_PLATFORM_RESULT_FILE,'utf8')).trim().split('\n');
+assert.equal(lines.length,3);
+const entries=lines.map(line=>{const at=line.indexOf('='); assert.ok(at>0); return [line.slice(0,at),line.slice(at+1)];});
+assert.equal(new Set(entries.map(([key])=>key)).size,3);
+const platform=Object.fromEntries(entries);
+assert.deepEqual(Object.keys(platform).sort(),['executionReference','providerArrivals','requestReference']);
 assert.match(browser.analysisId,/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i);
 assert.equal(platform.requestReference,browser.analysisId);
-assert.equal(typeof platform.executionReference,'string');
 assert.ok(platform.executionReference.trim().length>0);
-assert.equal(platform.providerArrivals,1);
+assert.equal(platform.providerArrivals,'1');
 console.log('Platform request ID matches browser analysis ID; execution reference present; fake provider arrivals=1');
