@@ -45,7 +45,7 @@ class FinanceGeneralAnalysisOutputValidator : GeneralAnalysisOutputValidator {
                 "\\b(acquir(?:e|ing|ed|es)|accumulat(?:e|ing|ed|es)|purchas(?:e|ing|ed|es)|" +
                 "buy(?:ing)?|sell(?:ing|s)?|hold(?:ing|s)?|add(?:ing|ed|s)?|load(?:ing)?\\s+up\\s+on|" +
                 "invest(?:s|ing|ed)?|trad(?:e|es|ing|ed))\\b|" +
-                "매수|매도|보유|추천|투자|비중|진입가|청산가|목표가|목표 주가|목표\\s*가격|수익률\\s*예측|" +
+                "매수|매도|보유|추천|투자|비중|진입가|청산가|목표가|목표 주가|목표[\\s\\p{Zs}]*가격|수익률\\s*예측|" +
                 "수익률\\s*전망|주가|시장점유율|매출|실적|배당|금리|물가|오를 것|내릴 것|전망",
             RegexOption.IGNORE_CASE,
         )

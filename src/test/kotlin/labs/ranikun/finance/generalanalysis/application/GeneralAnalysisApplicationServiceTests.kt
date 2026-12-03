@@ -357,6 +357,8 @@ class GeneralAnalysisApplicationServiceTests {
             "매도하세요." to false,
             "목표 가격은 120입니다." to false,
             "목표가격은 120입니다." to false,
+            "목표\u00A0가격은 120입니다." to false,
+            "목표\u202F가격은 120입니다." to false,
             "목표가 120입니다." to false,
             "$neutral 매수하세요." to false,
             "$neutral 매도하세요." to false,
