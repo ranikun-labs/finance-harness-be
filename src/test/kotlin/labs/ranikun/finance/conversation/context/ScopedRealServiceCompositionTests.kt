@@ -52,10 +52,18 @@ private class ServiceGate(private val provider: (ScopedInput) -> GeneralAnalysis
         if (index != null) pairs[index] = pairs[index].copy(expired = true)
         generation++
     }
-    fun read(scope: AuthorityScope, id: UUID): GeneralAnalysisView? = synchronized(lock) {
-        val epoch = recordEpochs[id] ?: return null
-        if (!valid(scope,epoch)) return null
-        try { currentService?.findAnalysis(id) } catch (_: Exception) { null }
+    fun read(scope: AuthorityScope, id: UUID): GeneralAnalysisView? {
+        val snapshot = synchronized(lock) {
+            val epoch = recordEpochs[id] ?: return null
+            if (!valid(scope,epoch)) return null
+            epoch to (currentService ?: return null)
+        }
+        val result = try { snapshot.second.findAnalysis(id) } catch (_: Exception) { null }
+        return synchronized(lock) { if (valid(scope,snapshot.first)) result else null }
+    }
+    // Test-only direct observation bypasses the scope gate to check no late output was stored.
+    fun rawStoredOutput(id: UUID): GeneralAnalysisCandidate? = synchronized(lock) {
+        baseStore.findAnalysis(IdentityUserId("actor"),id)?.output
     }
     private var currentService: GeneralAnalysisApplicationService? = null
     fun execute(scope: AuthorityScope, text: String): GeneralAnalysisView? {
@@ -160,7 +168,7 @@ class ScopedRealServiceCompositionTests {
                 assertTrue(entered.await(5,TimeUnit.SECONDS)); assertEquals(1,g.admissions)
                 if(deleted) g.removeLatest() else g.revoke()
                 val analysisId = g.lastAnalysisId!!
-                release.countDown(); assertNull(result.get(5,TimeUnit.SECONDS)); assertNull(g.read(scope,analysisId))
+                release.countDown(); assertNull(result.get(5,TimeUnit.SECONDS)); assertNull(g.read(scope,analysisId)); assertNull(g.rawStoredOutput(analysisId))
             } finally { release.countDown(); pool.shutdownNow() }
         }
     }
