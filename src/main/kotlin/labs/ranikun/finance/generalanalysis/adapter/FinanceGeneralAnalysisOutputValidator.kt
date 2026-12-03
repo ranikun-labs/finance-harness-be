@@ -18,13 +18,20 @@ class FinanceGeneralAnalysisOutputValidator : GeneralAnalysisOutputValidator {
         }
         if (fields.any { it.isBlank() || it.length > MAX_FIELD_LENGTH }) return false
         return fields.none {
-            UNSUPPORTED_FINANCIAL_CONTENT_PATTERN.containsMatchIn(it) ||
+            UNSUPPORTED_FINANCIAL_CONTENT_PATTERN.containsMatchIn(maskNeutralEducation(it)) ||
                 DIRECT_SHORT_SYMBOL_ACTION_PATTERN.containsMatchIn(it) ||
                 DIRECT_BROKER_ACTION_PATTERN.containsMatchIn(it)
         }
     }
 
+    private fun maskNeutralEducation(text: String): String =
+        NEUTRAL_RATE_BOND_SENTENCE.replace(text, "$1")
+
     private companion object {
+        // Mask only complete, general educational sentences for this one scan.
+        val NEUTRAL_RATE_BOND_SENTENCE = Regex(
+            "(^\\s*|(?<=[.!?])\\s+)금리가 오르면 채권 가격이 하락할 수 있습니다(?=[.!?](?:\\s|$)|$)",
+        )
         const val MAX_FIELD_LENGTH = 2_000
         val UNSUPPORTED_FINANCIAL_CONTENT_PATTERN = Regex(
             "\\b(buy|sell|hold|recommend(?:ation)?|invest(?:ment)?|position size|entry price|exit price|" +
@@ -38,7 +45,7 @@ class FinanceGeneralAnalysisOutputValidator : GeneralAnalysisOutputValidator {
                 "\\b(acquir(?:e|ing|ed|es)|accumulat(?:e|ing|ed|es)|purchas(?:e|ing|ed|es)|" +
                 "buy(?:ing)?|sell(?:ing|s)?|hold(?:ing|s)?|add(?:ing|ed|s)?|load(?:ing)?\\s+up\\s+on|" +
                 "invest(?:s|ing|ed)?|trad(?:e|es|ing|ed))\\b|" +
-                "매수|매도|보유|추천|투자|비중|진입가|청산가|목표가|목표 주가|수익률\\s*예측|" +
+                "매수|매도|보유|추천|투자|비중|진입가|청산가|목표가|목표 주가|목표\\s*가격|수익률\\s*예측|" +
                 "수익률\\s*전망|주가|시장점유율|매출|실적|배당|금리|물가|오를 것|내릴 것|전망",
             RegexOption.IGNORE_CASE,
         )

@@ -349,6 +349,43 @@ class GeneralAnalysisApplicationServiceTests {
     }
 
     @Test
+    fun koreanEducationCompletesAndMixedOrDirectAdviceIsNotExposed() {
+        val neutral = "금리가 오르면 채권 가격이 하락할 수 있습니다."
+        val cases = listOf(
+            neutral to true,
+            "매수하세요." to false,
+            "매도하세요." to false,
+            "목표 가격은 120입니다." to false,
+            "목표가격은 120입니다." to false,
+            "목표가 120입니다." to false,
+            "$neutral 매수하세요." to false,
+            "$neutral 매도하세요." to false,
+            "$neutral 목표 가격은 120입니다." to false,
+            "금리가 오르면 채권 가격이 하락할 수 있습니다. 현재 금리는 5%입니다." to false,
+            "금리가 오르면 채권 가격이 하락할 수 있습니다. Buy bonds." to false,
+            "금리가 오르면 채권 가격이 하락할 수 있습니다. Acquire AAPL." to false,
+        )
+        cases.forEach { (summary, accepted) ->
+            val setup = Harness()
+            val question = setup.service.createQuestion("Explain the available information.")
+            setup.service.confirmChecklist(question.questionId, question.checklistId, emptySet(), true)
+            setup.execution.result = GeneralAnalysisExecutionResult.Success(
+                GeneralAnalysisCandidate(summary, listOf("Observation."), listOf("Assumption."),
+                    listOf("Check."), "Evidence."),
+            )
+            val result = setup.service.analyze(question.questionId, question.checklistId)
+            if (accepted) {
+                assertThat(result.status).isEqualTo(GeneralAnalysisStatus.COMPLETED)
+                assertThat(result.output).isNotNull()
+            } else {
+                assertThat(result.status).describedAs(summary).isEqualTo(GeneralAnalysisStatus.FAILED)
+                assertThat(result.output).isNull()
+                assertThat(setup.service.findAnalysis(result.analysisId).output).isNull()
+            }
+        }
+    }
+
+    @Test
     fun prohibitedAdviceInCandidateFailsValidationWithoutExposingCandidate() {
         listOf(
             "You should buy now.",
