@@ -12,12 +12,13 @@ import org.springframework.stereotype.Component
 class FinanceGeneralAnalysisPolicyGuard : GeneralAnalysisPolicyGuard {
     override fun classify(question: String): PolicyClassification = when {
         RISK_DECISION_PATTERN.containsMatchIn(question) ||
+            KOREAN_DIRECT_ACTION_PATTERN.containsMatchIn(question) ||
             DIRECT_EQUITY_ACTION_PATTERN.containsMatchIn(question) ||
             DIRECT_SHORT_SYMBOL_ACTION_PATTERN.containsMatchIn(question) ||
             DIRECT_LOWERCASE_SYMBOL_REQUEST_PATTERN.containsMatchIn(question) -> PolicyClassification.RISK_DECISION
         UNKNOWN_INTENT_PATTERN.containsMatchIn(question) ||
             AMBIGUOUS_LOWERCASE_SYMBOL_ACTION_PATTERN.containsMatchIn(question) -> PolicyClassification.UNKNOWN
-        SAFE_GENERAL_PATTERN.containsMatchIn(question) -> PolicyClassification.SAFE_GENERAL
+        (SAFE_GENERAL_PATTERN.containsMatchIn(question) || KOREAN_EDUCATION_QUESTION.matches(question)) -> PolicyClassification.SAFE_GENERAL
         else -> PolicyClassification.UNKNOWN
     }
 
@@ -106,6 +107,8 @@ class FinanceGeneralAnalysisPolicyGuard : GeneralAnalysisPolicyGuard {
                 "지금 들어가도 돼|지금 해도 돼|지금 하는 게 맞아",
             RegexOption.IGNORE_CASE,
         )
+        val KOREAN_DIRECT_ACTION_PATTERN = Regex("(?:사세요|사십시오|사야\\s*하나요|팔세요|파세요|파십시오|팔까요|팔아야\\s*하나요|목표[\\s\\p{Zs}]*가격)")
+        val KOREAN_EDUCATION_QUESTION = Regex("^\\s*금리와 채권 가격의 관계를 설명해 주세요[.?!]?\\s*$")
         val SAFE_GENERAL_PATTERN = Regex(
             "^\\s*(what\\s+(is|are|was|were|facts|information|factors|evidence|does|do)\\b|" +
                 "how\\s+(do|does|did|can|to)\\b|why\\s+(does|did|is|are)\\b|" +

@@ -80,6 +80,7 @@ class GeneralAnalysisApplicationService(
         )
     }
 
+    @Synchronized
     fun confirmChecklist(
         questionId: UUID,
         checklistId: UUID,
@@ -93,23 +94,26 @@ class GeneralAnalysisApplicationService(
         if (checkedItemIds.any { selected -> CHECKLIST_ITEMS.none { it.id == selected } }) {
             throw InvalidChecklistSelectionException()
         }
-        val updated = checklist.copy(checkedItemIds = checkedItemIds, confirmed = confirmed)
+        val updated = checklist.copy(checkedItemIds = checkedItemIds.toSet(), confirmed = confirmed, revision = checklist.revision + 1)
         store.saveChecklist(updated)
         return updated
     }
 
-    fun analyze(questionId: UUID, checklistId: UUID): GeneralAnalysisView {
+    fun analyze(questionId: UUID, checklistId: UUID, expectedRevision: Long? = null): GeneralAnalysisView {
         val owner = currentUserPort.currentUserId()
         val question = store.findQuestion(owner, questionId) ?: throw QuestionNotFoundException()
         val checklist = store.findChecklist(owner, checklistId) ?: throw ChecklistNotFoundException()
         if (checklist.questionId != question.id) throw ChecklistQuestionMismatchException()
-        if (!checklist.confirmed) throw ChecklistNotConfirmedException()
+        if (!checklist.confirmed || (expectedRevision != null && checklist.revision != expectedRevision)) throw ChecklistNotConfirmedException()
 
         var analysis = GeneralAnalysisRecord(
             id = UUID.randomUUID(),
             owner = owner,
             questionId = question.id,
             status = GeneralAnalysisStatus.REQUESTED,
+            checklistId = checklist.id,
+            checkedItemIds = checklist.checkedItemIds.toSet(),
+            checklistRevision = checklist.revision,
         )
         store.saveAnalysis(analysis)
 
@@ -134,8 +138,8 @@ class GeneralAnalysisApplicationService(
             store.saveAnalysis(analysis)
             return analysis.toView()
         }
-        analysis = analysis.copy(status = GeneralAnalysisStatus.RUNNING)
-        store.saveAnalysis(analysis)
+        analysis = startExecution(analysis)
+        if (analysis.status != GeneralAnalysisStatus.RUNNING) return analysis.toView()
 
         val executionResult = try {
             executionPort.execute(
@@ -168,14 +172,39 @@ class GeneralAnalysisApplicationService(
                 analysis.copy(status = GeneralAnalysisStatus.FAILED, output = null)
             }
         }
-        store.saveAnalysis(analysis)
-        return analysis.toView()
+        return finishAnalysis(analysis).toView()
     }
 
+    @Synchronized
+    private fun startExecution(analysis: GeneralAnalysisRecord): GeneralAnalysisRecord {
+        val next = if (matchesCurrentChecklist(analysis)) analysis.copy(status = GeneralAnalysisStatus.RUNNING)
+            else analysis.copy(status = GeneralAnalysisStatus.STALE, output = null)
+        store.saveAnalysis(next)
+        return next
+    }
+
+    @Synchronized
+    private fun finishAnalysis(analysis: GeneralAnalysisRecord): GeneralAnalysisRecord {
+        val result = withoutStaleOutput(analysis)
+        store.saveAnalysis(result)
+        return result
+    }
+
+    private fun withoutStaleOutput(analysis: GeneralAnalysisRecord): GeneralAnalysisRecord =
+        if (!matchesCurrentChecklist(analysis))
+            analysis.copy(status = GeneralAnalysisStatus.STALE, output = null) else analysis
+
+    private fun matchesCurrentChecklist(analysis: GeneralAnalysisRecord): Boolean {
+        val checklist = analysis.checklistId?.let { store.findChecklist(analysis.owner, it) }
+        return checklist != null && checklist.confirmed && checklist.questionId == analysis.questionId &&
+            checklist.revision == analysis.checklistRevision && checklist.checkedItemIds == analysis.checkedItemIds
+    }
+
+    @Synchronized
     fun findAnalysis(analysisId: UUID): GeneralAnalysisView {
         val owner = currentUserPort.currentUserId()
         val analysis = store.findAnalysis(owner, analysisId) ?: throw AnalysisNotFoundException()
-        return analysis.toView()
+        return withoutStaleOutput(analysis).toView()
     }
 
     private fun isValid(candidate: GeneralAnalysisCandidate): Boolean = try {
