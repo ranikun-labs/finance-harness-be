@@ -370,6 +370,7 @@ class GeneralAnalysisApplicationServiceTests {
         assertThat(completed.status).isEqualTo(GeneralAnalysisStatus.COMPLETED)
         assertThat(completed.output?.summary).isEqualTo(answer.summary)
         assertThat(completed.output?.observations).isEqualTo(answer.observations)
+        assertThat(completed.output).isEqualTo(answer)
         assertThat(safe.execution.inputs).hasSize(1)
 
         listOf(" 지금 채권을 매수하세요.", " 목표 가격을 알려 주세요.").forEach { suffix ->
