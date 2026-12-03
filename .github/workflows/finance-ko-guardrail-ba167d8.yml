@@ -1,0 +1,34 @@
+name: Finance Korean guardrail isolated check
+on:
+  push:
+    branches: [review/finance-ko-guardrail-ba167d8-ci]
+permissions:
+  contents: read
+jobs:
+  synthetic:
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: af49770d16bab803e07b3fc0235d4253cba0e6c0
+          persist-credentials: false
+      - name: Verify exact source commit and tree
+        run: |
+          test "$(git rev-parse HEAD)" = af49770d16bab803e07b3fc0235d4253cba0e6c0
+          test "$(git rev-parse HEAD^{tree})" = e7e1c0324f9f73ac5c9b9720a4cf3a4c7113e2e9
+      - uses: actions/setup-java@cf277c60eb25467037889841efdb72551f06f6c3
+        with:
+          distribution: temurin
+          java-version: '21'
+      - name: Run synthetic service and validator regression
+        run: ./gradlew test --no-daemon --console=plain --tests 'labs.ranikun.finance.generalanalysis.application.GeneralAnalysisApplicationServiceTests'
+      - name: Report test counts
+        if: always()
+        run: |
+          python3 - <<'PY'
+          import glob, xml.etree.ElementTree as ET
+          for path in glob.glob('**/build/test-results/test/TEST-*GeneralAnalysisApplicationServiceTests.xml', recursive=True):
+              root = ET.parse(path).getroot()
+              print('GeneralAnalysisApplicationServiceTests:', ' '.join(f'{k}={root.get(k)}' for k in ('tests', 'failures', 'errors', 'skipped')))
+          PY
