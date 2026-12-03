@@ -1,0 +1,75 @@
+name: Finance Korean synthetic browser controls
+on:
+  push:
+    branches: [review/finance-ko-browser-16bb-ci]
+permissions:
+  contents: read
+jobs:
+  browser:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: 6e953fd69ccce738bfb1c2dba68416f192d3320b
+          persist-credentials: false
+      - name: Verify backend and harness
+        run: |
+          test "$(git rev-parse HEAD)" = 6e953fd69ccce738bfb1c2dba68416f192d3320b
+          test "$(git rev-parse HEAD^{tree})" = b7c0582ced95caee30bbdb290b501f372e372cd9
+          test "$(git rev-parse HEAD^1)" = 16bb730d4238848808e1124f3c63e235b8230303
+          test "$(git rev-parse HEAD^1^{tree})" = d0883dd0105226d7500ce870d5421b4c8841bcb5
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          repository: ranikun-labs/finance-harness-fe
+          ref: 024d805f63589e8697b568b1cb8bd577f814a861
+          path: fe
+          persist-credentials: false
+      - name: Verify frontend
+        run: |
+          test "$(git -C fe rev-parse HEAD)" = 024d805f63589e8697b568b1cb8bd577f814a861
+          test "$(git -C fe rev-parse HEAD^{tree})" = 0ba61418caa972f1af23c5bdfda0dea6416f9742
+      - uses: actions/setup-java@cf277c60eb25467037889841efdb72551f06f6c3
+        with:
+          distribution: temurin
+          java-version: '21'
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: '22.22.0'
+      - uses: pnpm/action-setup@b906affcce14559ad1aafd4ab0e942779e9f58b1
+        with:
+          version: 11.15.1
+      - name: Install browser dependencies
+        working-directory: fe
+        run: |
+          pnpm install --frozen-lockfile
+          pnpm exec playwright install --with-deps chromium
+      - name: Run isolated synthetic matrix
+        shell: bash
+        run: |
+          set -euo pipefail
+          export FINANCE_BROWSER_READY_FILE="$RUNNER_TEMP/finance-ready"
+          export FINANCE_BROWSER_DONE_FILE="$RUNNER_TEMP/finance-done"
+          export FINANCE_SHARED_AI_TEST_URL='http://127.0.0.1:33575'
+          export SHARED_AI_SPRING_AI_ENABLED=false
+          python3 synthetic-browser/fake.py > "$RUNNER_TEMP/fake.log" 2>&1 & fake_pid=$!
+          ./gradlew test --no-daemon --console=plain --tests '*FinanceBrowserSmokeServerTest' > "$RUNNER_TEMP/be.log" 2>&1 & be_pid=$!
+          cleanup() { touch "$FINANCE_BROWSER_DONE_FILE"; kill "$fake_pid" "${fe_pid:-$fake_pid}" 2>/dev/null || true; }
+          trap cleanup EXIT
+          for i in $(seq 1 240); do test -s "$FINANCE_BROWSER_READY_FILE" && break; kill -0 "$be_pid" || { tail -80 "$RUNNER_TEMP/be.log"; exit 1; }; sleep 2; done
+          test -s "$FINANCE_BROWSER_READY_FILE"
+          export FINANCE_API_PROXY_TARGET="$(cat "$FINANCE_BROWSER_READY_FILE")"
+          export VITE_LOCAL_GENERAL_ANALYSIS=true
+          (cd fe && pnpm dev --host 127.0.0.1 --port 4478 --strictPort) > "$RUNNER_TEMP/fe.log" 2>&1 & fe_pid=$!
+          for i in $(seq 1 60); do curl -fsS http://127.0.0.1:4478/app >/dev/null && break; sleep 1; done
+          cp synthetic-browser/matrix.mjs fe/matrix.mjs
+          (cd fe && node matrix.mjs)
+          touch "$FINANCE_BROWSER_DONE_FILE"
+          wait "$be_pid"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: finance-synthetic-browser-screens
+          path: fe/screens/*.png
+          if-no-files-found: ignore
+          retention-days: 7
