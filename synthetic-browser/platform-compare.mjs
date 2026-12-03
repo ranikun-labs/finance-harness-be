@@ -1,0 +1,10 @@
+import assert from 'node:assert/strict';
+import {readFile} from 'node:fs/promises';
+const browser=JSON.parse(await readFile(process.env.FINANCE_BROWSER_RESULT_FILE,'utf8'));
+const platform=JSON.parse(await readFile(process.env.FINANCE_PLATFORM_RESULT_FILE,'utf8'));
+assert.match(browser.analysisId,/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i);
+assert.equal(platform.requestReference,browser.analysisId);
+assert.equal(typeof platform.executionReference,'string');
+assert.ok(platform.executionReference.trim().length>0);
+assert.equal(platform.providerArrivals,1);
+console.log('Platform request ID matches browser analysis ID; execution reference present; fake provider arrivals=1');

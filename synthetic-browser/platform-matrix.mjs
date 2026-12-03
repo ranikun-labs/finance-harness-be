@@ -1,0 +1,35 @@
+import { chromium } from '@playwright/test';
+import assert from 'node:assert/strict';
+import { mkdir, writeFile } from 'node:fs/promises';
+const origin='http://127.0.0.1:4478';
+const checklistPath=/^\/finance\/general-analysis\/questions\/[^/]+\/checklists\/[^/]+$/;
+const analysisPath=/^\/finance\/general-analysis\/questions\/[^/]+\/analysis$/;
+const browserResult=process.env.FINANCE_BROWSER_RESULT_FILE;
+assert.ok(browserResult, 'missing synthetic browser result path');
+await mkdir('screens',{recursive:true});
+const browser=await chromium.launch({args:['--no-sandbox']});
+try {
+  const page=await browser.newPage({locale:'ko-KR',viewport:{width:1280,height:1000},serviceWorkers:'block'});
+  await page.route('**/*',route => new URL(route.request().url()).origin===origin ? route.continue() : route.abort());
+  await page.goto(origin+'/app');
+  await page.locator('#review-question').fill('금리와 채권 가격의 관계를 설명해 주세요.');
+  await page.locator('#review-question').press('Control+Enter');
+  await page.waitForURL(/\/app\/ask\?ref=/);
+  await page.getByLabel('I reviewed the checklist').check();
+  const put=page.waitForResponse(r=>r.request().method()==='PUT' && checklistPath.test(new URL(r.url()).pathname),{timeout:15000});
+  const post=page.waitForResponse(r=>r.request().method()==='POST' && analysisPath.test(new URL(r.url()).pathname),{timeout:15000});
+  await page.getByRole('button',{name:'Analyze',exact:true}).click();
+  const confirmed=await put; assert.equal(confirmed.status(),200);
+  const checklist=await confirmed.json(); assert.ok(Number.isSafeInteger(checklist.revision) && checklist.revision>=0);
+  const response=await post; assert.equal(response.status(),200);
+  assert.equal(response.request().postDataJSON().expectedRevision,checklist.revision);
+  const data=await response.json(); assert.equal(data.status,'COMPLETED');
+  await page.getByRole('heading',{name:'Analysis',exact:true}).waitFor();
+  await page.getByRole('heading',{name:'Observations',exact:true}).waitFor();
+  await page.getByText('금리가 오르면 채권 가격이 하락할 수 있습니다.',{exact:true}).waitFor();
+  await page.getByText('채권 가격의 변동 가능성을 살펴볼 수 있습니다.',{exact:true}).waitFor();
+  await writeFile(browserResult, JSON.stringify({analysisId:data.analysisId}), {mode:0o600,flag:'wx'});
+  await page.screenshot({path:'screens/ko-platform-completed.png',fullPage:true});
+  console.log('Korean synthetic browser completed; awaiting Platform metadata');
+  await page.close();
+} finally { await browser.close(); }
