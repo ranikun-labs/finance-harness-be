@@ -12,6 +12,7 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
           ref: 6e953fd69ccce738bfb1c2dba68416f192d3320b
+          fetch-depth: 2
           persist-credentials: false
       - name: Verify backend and harness
         run: |
