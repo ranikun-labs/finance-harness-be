@@ -11,24 +11,24 @@ jobs:
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
-          ref: d38c963b99b030aa1980e392c935322e172c4797
+          ref: 230e5c15cecda6cf7e01efa517c86f6c3e39f147
           persist-credentials: false
       - name: Verify source
         run: |
-          test "$(git rev-parse HEAD)" = d38c963b99b030aa1980e392c935322e172c4797
-          test "$(git rev-parse HEAD^{tree})" = 4b832544f47abd8f506a10c1eb244a26bcdd5cab
+          test "$(git rev-parse HEAD)" = 230e5c15cecda6cf7e01efa517c86f6c3e39f147
+          test "$(git rev-parse HEAD^{tree})" = 0dbce9c52a82829dbea9b4740517a5ee70f2aaae
       - uses: actions/setup-java@dded0888837ed1f317902acf8a20df0ad188d165
         with:
           distribution: temurin
           java-version: '21'
       - name: Run explicit synthetic cancellation
-        run: ./gradlew test --tests labs.ranikun.finance.generalanalysis.web.SyntheticCancelHttpTests.completionWinsAndLaterCancellationKeepsCompletedResult --no-daemon
+        run: ./gradlew test --tests labs.ranikun.finance.generalanalysis.web.SyntheticReservationCancellationTests --no-daemon
       - name: Require exact passing XML
         run: |
           python3 - <<'PY'
           import xml.etree.ElementTree as ET
           from pathlib import Path
-          p = Path('build/test-results/test/TEST-labs.ranikun.finance.generalanalysis.web.SyntheticCancelHttpTests.xml')
+          p = Path('build/test-results/test/TEST-labs.ranikun.finance.generalanalysis.web.SyntheticReservationCancellationTests.xml')
           root = ET.parse(p).getroot()
-          assert root.get('tests') == '1' and all(root.get(x) == '0' for x in ('failures', 'errors', 'skipped'))
+          assert root.get('tests') == '4' and all(root.get(x) == '0' for x in ('failures', 'errors', 'skipped'))
           PY
