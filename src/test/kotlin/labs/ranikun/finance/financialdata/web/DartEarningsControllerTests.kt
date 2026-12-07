@@ -1,0 +1,94 @@
+package labs.ranikun.finance.financialdata.web
+
+import labs.ranikun.finance.financialdata.CountingDartGateway
+import labs.ranikun.finance.financialdata.DartEarningsFixtures
+import labs.ranikun.finance.financialdata.adapter.DeterministicEarningsInterpretationAdapter
+import labs.ranikun.finance.financialdata.application.DartEarningsQueryService
+import labs.ranikun.finance.identity.application.CurrentUserPort
+import labs.ranikun.finance.identity.application.IdentityUserId
+import org.junit.jupiter.api.Test
+import org.springframework.http.MediaType
+import org.springframework.test.web.servlet.MockMvc
+import org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post
+import org.springframework.test.web.servlet.result.MockMvcResultMatchers.content
+import org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath
+import org.springframework.test.web.servlet.result.MockMvcResultMatchers.status
+import org.springframework.test.web.servlet.setup.MockMvcBuilders
+
+/**
+ * 계약 확인: 엔드포인트·응답 필드·상태값. 실제 DART·모델 호출 없음(fixture gateway, 가짜 해석 모델).
+ */
+class DartEarningsControllerTests {
+
+    private val currentUser = object : CurrentUserPort {
+        override fun currentUserId() = IdentityUserId("test-user")
+    }
+
+    private fun mvc(configured: Boolean, gateway: CountingDartGateway): MockMvc {
+        val service = DartEarningsQueryService(
+            DartEarningsFixtures.tool(gateway),
+            configured,
+            DeterministicEarningsInterpretationAdapter(),
+        )
+        return MockMvcBuilders.standaloneSetup(DartEarningsController(service, currentUser)).build()
+    }
+
+    private val validBody = """{"stockCode":"900001","bsnsYear":2025,"period":"Q3","basis":"CONSOLIDATED"}"""
+
+    @Test
+    fun `정상 요청은 계약 필드와 면책 고지를 포함해 200으로 응답한다`() {
+        val gateway = CountingDartGateway(DartEarningsFixtures.okReplies())
+        mvc(configured = true, gateway = gateway)
+            .perform(post("/finance/dart-earnings/analysis").contentType(MediaType.APPLICATION_JSON).content(validBody))
+            .andExpect(status().isOk)
+            .andExpect(jsonPath("$.status").value("OK"))
+            .andExpect(jsonPath("$.disclaimer").value(org.hamcrest.Matchers.containsString("투자 권유가 아니며")))
+            .andExpect(jsonPath("$.request.stockCode").value("900001"))
+            .andExpect(jsonPath("$.request.period").value("Q3"))
+            .andExpect(jsonPath("$.currency").value("KRW"))
+            .andExpect(jsonPath("$.disclosureStatus").value("CONFIRMED"))
+            .andExpect(jsonPath("$.current.revenueKrw").value(1100000))
+            .andExpect(jsonPath("$.current.operatingProfitKrw").value(110000))
+            .andExpect(jsonPath("$.current.rceptNo").value(DartEarningsFixtures.RCEPT_NO))
+            .andExpect(jsonPath("$.metrics.operatingMarginPct").value(10.00))
+            .andExpect(jsonPath("$.interpretation.status").value("GENERATED"))
+            .andExpect(jsonPath("$.interpretation.text").value(org.hamcrest.Matchers.containsString("1,100,000원")))
+    }
+
+    @Test
+    fun `데이터 소스 미설정이면 가짜 수치 없이 명확한 상태를 돌려준다`() {
+        val gateway = CountingDartGateway(DartEarningsFixtures.okReplies())
+        mvc(configured = false, gateway = gateway)
+            .perform(post("/finance/dart-earnings/analysis").contentType(MediaType.APPLICATION_JSON).content(validBody))
+            .andExpect(status().isOk)
+            .andExpect(jsonPath("$.status").value("DATA_SOURCE_NOT_CONFIGURED"))
+            .andExpect(jsonPath("$.interpretation.status").value("SKIPPED"))
+            .andExpect(jsonPath("$.interpretation.text").doesNotExist())
+            .andExpect(jsonPath("$.disclaimer").exists())
+    }
+
+    @Test
+    fun `잘못된 종목코드는 400과 INVALID_REQUEST를 돌려주고 DART를 호출하지 않는다`() {
+        val gateway = CountingDartGateway(DartEarningsFixtures.okReplies())
+        mvc(configured = true, gateway = gateway)
+            .perform(
+                post("/finance/dart-earnings/analysis").contentType(MediaType.APPLICATION_JSON)
+                    .content("""{"stockCode":"12345","bsnsYear":2025,"period":"Q3"}"""),
+            )
+            .andExpect(status().isBadRequest)
+            .andExpect(jsonPath("$.code").value("INVALID_REQUEST"))
+            .andExpect(content().string(org.hamcrest.Matchers.not(org.hamcrest.Matchers.containsString("12345"))))
+        org.junit.jupiter.api.Assertions.assertEquals(0, gateway.calls)
+    }
+
+    @Test
+    fun `알 수 없는 기간 값은 400으로 거부한다`() {
+        val gateway = CountingDartGateway(DartEarningsFixtures.okReplies())
+        mvc(configured = true, gateway = gateway)
+            .perform(
+                post("/finance/dart-earnings/analysis").contentType(MediaType.APPLICATION_JSON)
+                    .content("""{"stockCode":"900001","bsnsYear":2025,"period":"Q4"}"""),
+            )
+            .andExpect(status().isBadRequest)
+    }
+}
