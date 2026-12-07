@@ -79,6 +79,8 @@ class DartEarningsQueryService(
             fiscalQuarter = current.fiscalQuarter,
             revenueKrw = revenue,
             operatingProfitKrw = operatingProfit,
+            previousQuarterOperatingProfitKrw = previousQuarter?.operatingProfitKrw,
+            priorYearOperatingProfitKrw = priorYear?.operatingProfitKrw,
             operatingMarginPct = analysis.operatingMarginPct,
             // 증감률 문장은 기준값(영업이익은 이번 값도)이 양수일 때만 쓴다. 적자 축소가 "증가"로 읽히는 것을 막는다(계약 규칙 7).
             // metrics 응답 값은 바꾸지 않는다(외부 응답 구조·값 불변).

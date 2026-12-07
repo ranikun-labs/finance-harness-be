@@ -12,13 +12,14 @@ import labs.ranikun.finance.financialdata.domain.DartValueScope
 import labs.ranikun.finance.financialdata.domain.FsBasis
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertFalse
+import org.junit.jupiter.api.Assertions.assertNull
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
 import java.math.BigDecimal
 
 /**
- * RPL-315 재설계 검증 + RPL-325 기간·증감 표현 검증: 해석 문장은 코드가 소유한 틀로만 만든다.
- * 모델은 틀 ID 목록만 고른다. 합성 값만 쓴다(실제 기업 아님).
+ * RPL-315 재설계 + RPL-325 기간·증감 표현 + RPL-327 기간 머리문장·적자 전환·증감 계열 전체 포함 검증.
+ * 해석 문장은 코드가 소유한 틀로만 만든다. 모델은 틀 ID 목록만 고른다. 합성 값만 쓴다(실제 기업 아님).
  */
 class EarningsSentenceTemplateTests {
 
@@ -33,6 +34,8 @@ class EarningsSentenceTemplateTests {
         margin: String? = "10.00",
         receipt: String? = DartEarningsFixtures.RCEPT_NO,
         opKrw: Long = 110_000L,
+        prevOpKrw: Long? = 100_000L,
+        priorOpKrw: Long? = 80_000L,
     ) = EarningsFacts(
         stockCode = DartEarningsFixtures.STOCK_CODE,
         bsnsYear = 2025,
@@ -42,6 +45,8 @@ class EarningsSentenceTemplateTests {
         fiscalQuarter = fiscalQuarter,
         revenueKrw = 1_100_000L,
         operatingProfitKrw = opKrw,
+        previousQuarterOperatingProfitKrw = prevOpKrw,
+        priorYearOperatingProfitKrw = priorOpKrw,
         operatingMarginPct = margin?.let(::BigDecimal),
         revenueQoqPct = revenueQoq?.let(::BigDecimal),
         operatingProfitQoqPct = opQoq?.let(::BigDecimal),
@@ -55,13 +60,13 @@ class EarningsSentenceTemplateTests {
         EarningsSentenceComposer.compose(ids, f)
 
     @Test
-    fun `가짜 모델의 해석 문장은 고정된 틀 순서로 정확히 만들어진다`() {
+    fun `가짜 모델의 해석 문장은 기간 머리문장 뒤에 고정된 틀 순서로 정확히 만들어진다`() {
         val f = facts()
         val result = compose(DeterministicEarningsInterpretationAdapter().selectTemplates(f), f)
 
         assertEquals(EarningsInterpretationStatus.GENERATED, result.status)
         assertEquals(
-            "2025년 3분기(3개월) 기준 매출액은 1,100,000원입니다. 영업이익은 110,000원입니다. " +
+            "2025년 3분기(3개월) 기준입니다. 매출액은 1,100,000원입니다. 영업이익은 110,000원입니다. " +
                 "영업이익률은 10.00%입니다. 직전 분기 대비 매출액은 10.00% 증가했습니다. " +
                 "직전 분기 대비 영업이익은 10.00% 증가했습니다. 전년 동기 대비 매출액은 10.00% 증가했습니다. " +
                 "전년 동기 대비 영업이익은 37.50% 증가했습니다. 출처는 DART 정기보고서(접수번호 20251114000001)입니다.",
@@ -70,13 +75,13 @@ class EarningsSentenceTemplateTests {
     }
 
     @Test
-    fun `보고서 종류별 기간 표기는 값이 덮는 기간을 그대로 쓴다`() {
+    fun `보고서 종류별 기간 머리문장은 값이 덮는 기간을 그대로 쓴다`() {
         // RPL-325: H1 손익은 2분기 3개월치다. "반기"로 쓰면 6개월 누적으로 읽힌다.
         val expected = mapOf(
-            DartReportPeriod.Q1 to "2025년 1분기 기준 매출액은 1,100,000원입니다.",
-            DartReportPeriod.H1 to "2025년 2분기(3개월) 기준 매출액은 1,100,000원입니다.",
-            DartReportPeriod.Q3 to "2025년 3분기(3개월) 기준 매출액은 1,100,000원입니다.",
-            DartReportPeriod.ANNUAL to "2025년 사업연도(12개월) 기준 매출액은 1,100,000원입니다.",
+            DartReportPeriod.Q1 to "2025년 1분기 기준입니다. 매출액은 1,100,000원입니다.",
+            DartReportPeriod.H1 to "2025년 2분기(3개월) 기준입니다. 매출액은 1,100,000원입니다.",
+            DartReportPeriod.Q3 to "2025년 3분기(3개월) 기준입니다. 매출액은 1,100,000원입니다.",
+            DartReportPeriod.ANNUAL to "2025년 사업연도(12개월) 기준입니다. 매출액은 1,100,000원입니다.",
         )
         for ((period, text) in expected) {
             val result = compose(listOf("REVENUE_AMOUNT"), facts(period = period))
@@ -86,17 +91,29 @@ class EarningsSentenceTemplateTests {
     }
 
     @Test
-    fun `기간 표기가 보고서 종류와 모순되면 매출 틀을 생략한다`() {
-        // 사실 값이 보고서 종류와 다르면 어느 기간인지 알 수 없으므로 틀을 만들지 않는다.
+    fun `영업이익만 고르거나 영업이익률만 골라도 기간 머리문장이 맨 앞에 붙는다`() {
+        // RPL-327 m1: 기간 표기가 매출 틀에만 있어 빠지던 문제. 틀이 하나라도 선택되면 머리문장을 항상 붙인다.
+        val result = compose(listOf("OPERATING_PROFIT_AMOUNT", "OPERATING_MARGIN"))
+        assertEquals(
+            "2025년 3분기(3개월) 기준입니다. 영업이익은 110,000원입니다. 영업이익률은 10.00%입니다.",
+            result.text,
+        )
+    }
+
+    @Test
+    fun `기간 표기가 보고서 종류와 모순되면 틀 종류와 무관하게 해석 전체를 생략한다`() {
+        // 사실 값이 보고서 종류와 다르면 어느 기간인지 알 수 없으므로 머리문장을 만들 수 없고, 해석 전체를 생략한다(fail-closed).
         val mismatches = listOf(
             facts(period = DartReportPeriod.ANNUAL, valueScope = DartValueScope.QUARTER_3M, fiscalQuarter = DartFiscalQuarter.Q3),
             facts(period = DartReportPeriod.H1, fiscalQuarter = DartFiscalQuarter.Q1),
             facts(period = DartReportPeriod.Q1, valueScope = DartValueScope.ANNUAL_12M, fiscalQuarter = null),
         )
         for (f in mismatches) {
-            val result = compose(listOf("REVENUE_AMOUNT"), f)
-            assertEquals(EarningsInterpretationStatus.OMITTED_NUMERIC_MISMATCH, result.status, f.period.name)
-            assertEquals(null, result.text, f.period.name)
+            for (ids in listOf(listOf("REVENUE_AMOUNT"), listOf("OPERATING_MARGIN"), listOf("SOURCE_RECEIPT"))) {
+                val result = compose(ids, f)
+                assertEquals(EarningsInterpretationStatus.OMITTED_NUMERIC_MISMATCH, result.status, "${f.period.name} $ids")
+                assertNull(result.text, "${f.period.name} $ids")
+            }
         }
     }
 
@@ -108,7 +125,6 @@ class EarningsSentenceTemplateTests {
             "REVENUE_YOY" to "전년 동기 대비 매출액",
             "OPERATING_PROFIT_YOY" to "전년 동기 대비 영업이익",
         )
-        // 짝 규칙으로 같은 기준의 나머지 항목도 함께 나가므로, 고른 틀의 문장이 포함되는지 확인한다.
         for ((id, subject) in subjects) {
             val up = compose(listOf(id), facts(revenueQoq = "10.00", opQoq = "10.00", revenueYoy = "10.00", opYoy = "10.00"))
             assertTrue(up.text!!.contains("${subject}은 10.00% 증가했습니다."), id)
@@ -123,53 +139,141 @@ class EarningsSentenceTemplateTests {
     }
 
     @Test
-    fun `증감 틀은 같은 기준의 매출과 영업이익 짝으로 함께 나간다`() {
-        // 모델이 한쪽만 골라도 짝을 채운다. 한쪽만 나가면 어느 항목이 올랐는지 빠진 문장이 된다.
+    fun `사실 값이 있는 증감 계열 틀이 하나라도 선택되면 두 기준의 사실 값 있는 틀을 모두 함께 낸다`() {
+        // RPL-327 m3: 같은 기준 짝만 채우면 다른 기준의 변화가 빠진다. QoQ를 고르면 YoY도 나간다.
         val qoq = compose(listOf("REVENUE_QOQ"))
         assertEquals(
-            "직전 분기 대비 매출액은 10.00% 증가했습니다. 직전 분기 대비 영업이익은 10.00% 증가했습니다.",
+            "2025년 3분기(3개월) 기준입니다. 직전 분기 대비 매출액은 10.00% 증가했습니다. " +
+                "직전 분기 대비 영업이익은 10.00% 증가했습니다. 전년 동기 대비 매출액은 10.00% 증가했습니다. " +
+                "전년 동기 대비 영업이익은 37.50% 증가했습니다.",
             qoq.text,
         )
         val yoy = compose(listOf("OPERATING_PROFIT_YOY"))
+        assertTrue(yoy.text!!.contains("직전 분기 대비 영업이익은 10.00% 증가했습니다."), yoy.text)
+        assertTrue(yoy.text!!.contains("전년 동기 대비 매출액은 10.00% 증가했습니다."), yoy.text)
+    }
+
+    @Test
+    fun `반례 QoQ 매출 증가와 영업이익 흑자에서 적자 전환을 고르면 전환 문장이 포함된다`() {
+        // RPL-327 검수 반례 2: 매출 +10%, 영업이익 100 → -50, REVENUE_QOQ만 선택.
+        val f = facts(revenueQoq = "10.00", opQoq = null, prevOpKrw = 100L, opKrw = -50L)
+        val result = compose(listOf("REVENUE_QOQ"), f)
+        assertEquals(EarningsInterpretationStatus.GENERATED, result.status)
+        assertTrue(result.text!!.contains("직전 분기 대비 영업이익은 적자로 전환했습니다."), result.text)
+        assertTrue(result.text!!.contains("직전 분기 대비 매출액은 10.00% 증가했습니다."), result.text)
+    }
+
+    @Test
+    fun `값이 없는 증감 틀만 고르면 다른 기준의 증감 문장은 나가지 않는다`() {
+        val f = facts(revenueYoy = null, opYoy = null, priorOpKrw = null)
+        val result = compose(listOf("REVENUE_YOY"), f)
+        assertEquals(EarningsInterpretationStatus.OMITTED_NUMERIC_MISMATCH, result.status)
+        assertNull(result.text)
+    }
+
+    @Test
+    fun `반례 QoQ 감소와 YoY 증가를 고르면 QoQ 문장도 포함된다`() {
+        // RPL-327 검수 반례 3: QoQ -20%, YoY +5%, REVENUE_YOY만 선택.
+        val f = facts(revenueQoq = "-20.00", opQoq = "-20.00", revenueYoy = "5.00", opYoy = "5.00")
+        val result = compose(listOf("REVENUE_YOY"), f)
+        assertTrue(result.text!!.contains("직전 분기 대비 매출액은 20.00% 감소했습니다."), result.text)
+        assertTrue(result.text!!.contains("직전 분기 대비 영업이익은 20.00% 감소했습니다."), result.text)
+        assertTrue(result.text!!.contains("전년 동기 대비 매출액은 5.00% 증가했습니다."), result.text)
+    }
+
+    @Test
+    fun `적자 전환 틀은 기준과 이번 값의 부호 조합에 따라 세 가지 고정 문장 중 하나를 쓴다`() {
+        val qoqTurn = EarningsSentenceTemplate.OPERATING_PROFIT_QOQ_TURN
+        val yoyTurn = EarningsSentenceTemplate.OPERATING_PROFIT_YOY_TURN
         assertEquals(
-            "전년 동기 대비 매출액은 10.00% 증가했습니다. 전년 동기 대비 영업이익은 37.50% 증가했습니다.",
-            yoy.text,
+            "직전 분기 대비 영업이익은 적자로 전환했습니다.",
+            qoqTurn.render(facts(prevOpKrw = 100L, opKrw = -50L)),
         )
+        assertEquals(
+            "직전 분기 대비 영업이익은 흑자로 전환했습니다.",
+            qoqTurn.render(facts(prevOpKrw = -100L, opKrw = 50L)),
+        )
+        assertEquals(
+            "직전 분기 대비 영업이익은 적자가 이어졌습니다.",
+            qoqTurn.render(facts(prevOpKrw = -100L, opKrw = -50L)),
+        )
+        assertEquals(
+            "전년 동기 대비 영업이익은 적자로 전환했습니다.",
+            yoyTurn.render(facts(priorOpKrw = 100L, opKrw = -50L)),
+        )
+        assertEquals(
+            "전년 동기 대비 영업이익은 흑자로 전환했습니다.",
+            yoyTurn.render(facts(priorOpKrw = -100L, opKrw = 50L)),
+        )
+        assertEquals(
+            "전년 동기 대비 영업이익은 적자가 이어졌습니다.",
+            yoyTurn.render(facts(priorOpKrw = -100L, opKrw = -50L)),
+        )
+    }
+
+    @Test
+    fun `적자 전환 틀은 0이 끼면 문장을 만들지 않고 둘 다 양수면 증감률 틀에 맡긴다`() {
+        // 0은 흑자도 적자도 아니므로 전환 문장이 없다. 기준 0이면 증감률도 만들 수 없다(영업이익 증감률 pct는 null).
+        val qoqTurn = EarningsSentenceTemplate.OPERATING_PROFIT_QOQ_TURN
+        assertNull(qoqTurn.render(facts(prevOpKrw = 0L, opKrw = -50L)))
+        assertNull(qoqTurn.render(facts(prevOpKrw = -100L, opKrw = 0L)))
+        assertNull(qoqTurn.render(facts(prevOpKrw = null, opKrw = -50L)))
+        assertNull(qoqTurn.render(facts(prevOpKrw = 100L, opKrw = 50L)))
+    }
+
+    @Test
+    fun `연간 값의 전년 비교는 전년 대비로 쓴다`() {
+        // 연간 값은 직전 분기 비교가 없으므로(DartEarningsTool) QoQ 사실 값을 null로 둔다.
+        val f = facts(period = DartReportPeriod.ANNUAL, revenueQoq = null, opQoq = null, revenueYoy = "10.00", opYoy = "37.50")
+        val result = compose(listOf("REVENUE_YOY"), f)
+        assertEquals(
+            "2025년 사업연도(12개월) 기준입니다. 전년 대비 매출액은 10.00% 증가했습니다. 전년 대비 영업이익은 37.50% 증가했습니다.",
+            result.text,
+        )
+        assertFalse(result.text!!.contains("전년 동기"), result.text)
     }
 
     @Test
     fun `짝의 사실 값이 없으면 있는 쪽만 쓴다`() {
         val result = compose(listOf("REVENUE_QOQ"), facts(opQoq = null))
-        assertEquals("직전 분기 대비 매출액은 10.00% 증가했습니다.", result.text)
+        // 매출 QoQ를 고르면 사실 값이 있는 증감 틀(YoY 매출·영업이익 포함)이 모두 나간다. 영업이익 QoQ는 값이 없어 빠진다.
+        assertEquals(
+            "2025년 3분기(3개월) 기준입니다. 직전 분기 대비 매출액은 10.00% 증가했습니다. " +
+                "전년 동기 대비 매출액은 10.00% 증가했습니다. 전년 동기 대비 영업이익은 37.50% 증가했습니다.",
+            result.text,
+        )
     }
 
     @Test
     fun `출력 순서는 모델이 고른 순서와 무관하게 틀 정의 순서로 고정된다`() {
         val result = compose(listOf("SOURCE_RECEIPT", "OPERATING_MARGIN"))
         assertEquals(
-            "영업이익률은 10.00%입니다. 출처는 DART 정기보고서(접수번호 20251114000001)입니다.",
+            "2025년 3분기(3개월) 기준입니다. 영업이익률은 10.00%입니다. 출처는 DART 정기보고서(접수번호 20251114000001)입니다.",
             result.text,
         )
     }
 
     @Test
     fun `영업이익 금액과 비율 틀은 음수 부호를 그대로 쓴다`() {
-        val f = facts(margin = "-5.00", opKrw = -10_000L)
+        val f = facts(margin = "-5.00", opKrw = -10_000L, prevOpKrw = null, priorOpKrw = null)
         val result = compose(listOf("OPERATING_PROFIT_AMOUNT", "OPERATING_MARGIN"), f)
-        assertEquals("영업이익은 -10,000원입니다. 영업이익률은 -5.00%입니다.", result.text)
+        assertEquals(
+            "2025년 3분기(3개월) 기준입니다. 영업이익은 -10,000원입니다. 영업이익률은 -5.00%입니다.",
+            result.text,
+        )
     }
 
     @Test
     fun `사실 값이 없는 틀은 생략하고 남은 틀만 쓴다`() {
-        val f = facts(revenueYoy = null, opYoy = null)
+        val f = facts(revenueYoy = null, opYoy = null, priorOpKrw = null)
         val result = compose(listOf("REVENUE_YOY", "OPERATING_MARGIN"), f)
         assertEquals(EarningsInterpretationStatus.GENERATED, result.status)
-        assertEquals("영업이익률은 10.00%입니다.", result.text)
+        assertEquals("2025년 3분기(3개월) 기준입니다. 영업이익률은 10.00%입니다.", result.text)
     }
 
     @Test
     fun `고른 틀의 사실 값이 모두 없으면 문장을 만들지 않는다`() {
-        val f = facts(revenueYoy = null, opYoy = null)
+        val f = facts(revenueYoy = null, opYoy = null, priorOpKrw = null)
         val result = compose(listOf("REVENUE_YOY"), f)
         assertEquals(EarningsInterpretationStatus.OMITTED_NUMERIC_MISMATCH, result.status)
         assertEquals(null, result.text)
@@ -231,6 +335,9 @@ class EarningsSentenceTemplateTests {
             facts(revenueQoq = "0", opQoq = "0", revenueYoy = "0", opYoy = "0", margin = "0", receipt = null),
             facts(period = DartReportPeriod.ANNUAL),
             facts(period = DartReportPeriod.H1),
+            facts(prevOpKrw = 100L, opKrw = -50L, priorOpKrw = -100L),
+            facts(prevOpKrw = -100L, opKrw = -50L, priorOpKrw = -100L),
+            facts(prevOpKrw = -100L, opKrw = 50L, priorOpKrw = -100L),
         )
         for (f in sets) {
             for (template in EarningsSentenceTemplate.entries) {

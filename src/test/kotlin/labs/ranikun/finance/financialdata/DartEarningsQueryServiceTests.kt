@@ -51,7 +51,8 @@ class DartEarningsQueryServiceTests {
         assertEquals(BigDecimal("37.50"), analysis.operatingProfitYoyPct)
         assertEquals(EarningsInterpretationStatus.GENERATED, result.interpretation.status)
         val text = result.interpretation.text!!
-        assertTrue(text.contains("2025년 3분기(3개월) 기준 매출액은 1,100,000원입니다."), text)
+        assertTrue(text.startsWith("2025년 3분기(3개월) 기준입니다. "), text)
+        assertTrue(text.contains("매출액은 1,100,000원입니다."), text)
         assertTrue(text.contains("전년 동기 대비 영업이익은 37.50% 증가했습니다."), text)
         assertTrue(text.contains(DartEarningsFixtures.RCEPT_NO), text)
         // 조회 대상: 현재 분기 + 직전 분기(H1) + 전년 동기 = 3회
@@ -59,8 +60,8 @@ class DartEarningsQueryServiceTests {
     }
 
     @Test
-    fun `적자 기준값의 영업이익 증감은 해석 문장에서 생략하고 metrics 값은 그대로 둔다`() {
-        // 기준 -100 → 이번 -50: 계산값은 +50%지만 적자 축소를 "증가"로 읽히게 하지 않는다.
+    fun `적자 기준값의 영업이익 증감은 증감률 문장 대신 적자 상태 문장으로 쓰고 metrics 값은 그대로 둔다`() {
+        // 기준 -100 → 이번 -50: 계산값은 +50%지만 적자 축소를 "증가"로 읽히게 하지 않는다. 적자 상태 문장만 쓴다.
         val replies = DartEarningsFixtures.okReplies() + mapOf(
             "2025|11014" to DartEarningsFixtures.ok(revenue = "1,100,000", operatingProfit = "-50"),
             "2025|11012" to DartEarningsFixtures.ok(revenue = "1,000,000", operatingProfit = "-100"),
@@ -68,15 +69,16 @@ class DartEarningsQueryServiceTests {
         val result = query(service(CountingDartGateway(replies)))
 
         val text = result.interpretation.text!!
-        assertFalse(text.contains("직전 분기 대비 영업이익"), text)
-        assertFalse(text.contains("전년 동기 대비 영업이익"), text)
+        assertTrue(text.contains("직전 분기 대비 영업이익은 적자가 이어졌습니다."), text)
+        assertTrue(text.contains("전년 동기 대비 영업이익은 적자로 전환했습니다."), text)
+        assertFalse(text.contains("50.00%"), text)
         assertTrue(text.contains("직전 분기 대비 매출액은 10.00% 증가했습니다."), text)
         assertEquals(BigDecimal("50.00"), result.analysis!!.operatingProfitQoqPct)
     }
 
     @Test
-    fun `적자에서 흑자로 바뀐 영업이익 증감도 생략하고 기준이 양수인 전년 비교는 유지한다`() {
-        // 기준 -100 → 이번 +100: 전분기 대비 증감은 base가 음수라 생략. 전년 동기는 기준·이번 값이 모두 양수라 유지.
+    fun `적자에서 흑자로 바뀐 영업이익은 전환 문장으로 쓰고 기준이 양수인 전년 비교는 증감률로 유지한다`() {
+        // 기준 -100 → 이번 +100: 전분기 대비는 흑자 전환 문장. 전년 동기는 기준·이번 값이 모두 양수라 증감률 문장.
         val replies = DartEarningsFixtures.okReplies() + mapOf(
             "2025|11014" to DartEarningsFixtures.ok(revenue = "1,100,000", operatingProfit = "100"),
             "2025|11012" to DartEarningsFixtures.ok(revenue = "1,000,000", operatingProfit = "-100"),
@@ -84,7 +86,7 @@ class DartEarningsQueryServiceTests {
         val result = query(service(CountingDartGateway(replies)))
 
         val text = result.interpretation.text!!
-        assertFalse(text.contains("직전 분기 대비 영업이익"), text)
+        assertTrue(text.contains("직전 분기 대비 영업이익은 흑자로 전환했습니다."), text)
         assertTrue(text.contains("전년 동기 대비 영업이익은 99.88% 감소했습니다."), text)
     }
 
