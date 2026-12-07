@@ -82,14 +82,15 @@ class DartEarningsQueryService(
             previousQuarterOperatingProfitKrw = previousQuarter?.operatingProfitKrw,
             priorYearOperatingProfitKrw = priorYear?.operatingProfitKrw,
             operatingMarginPct = analysis.operatingMarginPct,
-            // 증감률 문장은 기준값(영업이익은 이번 값도)이 양수일 때만 쓴다. 적자 축소가 "증가"로 읽히는 것을 막는다(계약 규칙 7).
+            // 영업이익 증감률 문장은 기준값이 양수이고 이번 값이 0 이상일 때만 쓴다(계약 규칙 7). 적자 축소가 "증가"로 읽히는 것을 막고,
+            // 0원으로 줄어든 경우(-100.00%)는 감소로 쓴다. 기준이 0 이하면 방향을 정할 수 없어 생략한다.
             // metrics 응답 값은 바꾸지 않는다(외부 응답 구조·값 불변).
             revenueQoqPct = analysis.revenueQoqPct.takeIf { previousQuarter?.revenueKrw.isPositive() },
             operatingProfitQoqPct = analysis.operatingProfitQoqPct
-                .takeIf { previousQuarter?.operatingProfitKrw.isPositive() && operatingProfit > 0L },
+                .takeIf { previousQuarter?.operatingProfitKrw.isPositive() && operatingProfit >= 0L },
             revenueYoyPct = analysis.revenueYoyPct.takeIf { priorYear?.revenueKrw.isPositive() },
             operatingProfitYoyPct = analysis.operatingProfitYoyPct
-                .takeIf { priorYear?.operatingProfitKrw.isPositive() && operatingProfit > 0L },
+                .takeIf { priorYear?.operatingProfitKrw.isPositive() && operatingProfit >= 0L },
             receiptNo = current.rceptNo,
             originalUrl = current.originalUrl,
         )

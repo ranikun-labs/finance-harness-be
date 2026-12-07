@@ -91,6 +91,21 @@ class DartEarningsQueryServiceTests {
     }
 
     @Test
+    fun `영업이익이 양수에서 0원이 되면 100퍼센트 감소로 쓰고 전환 문장은 만들지 않는다`() {
+        // RPL-327 F2 / P3 (실제 조회 경로): 직전 분기 100,000 → 이번 0. 증감률 -100.00%는 감소 문장으로 나간다.
+        val replies = DartEarningsFixtures.okReplies() + mapOf(
+            "2025|11014" to DartEarningsFixtures.ok(revenue = "1,100,000", operatingProfit = "0"),
+        )
+        val result = query(service(CountingDartGateway(replies)))
+
+        val text = result.interpretation.text!!
+        assertTrue(text.contains("직전 분기 대비 영업이익은 100.00% 감소했습니다."), text)
+        assertTrue(text.contains("전년 동기 대비 영업이익은 100.00% 감소했습니다."), text)
+        assertFalse(text.contains("적자"), text)
+        assertFalse(text.contains("흑자"), text)
+    }
+
+    @Test
     fun `모델이 허용 목록 밖의 자유 문장을 내면 버리고 수치는 그대로 준다`() {
         val freeText = EarningsInterpretationPort { listOf("2025년 3분기 매출액은 999,999원입니다.") }
         val result = query(service(CountingDartGateway(DartEarningsFixtures.okReplies()), interpreter = freeText))
