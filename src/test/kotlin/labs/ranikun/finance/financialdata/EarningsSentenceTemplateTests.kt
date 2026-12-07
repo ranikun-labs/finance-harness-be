@@ -23,6 +23,9 @@ import java.math.BigDecimal
  */
 class EarningsSentenceTemplateTests {
 
+    /** 출처 틀(항상 포함)이 합성 fixture 접수번호로 만드는 문장. 기대 문자열 끝에 붙인다. */
+    private val SRC = " 출처는 DART 정기보고서(접수번호 20251114000001)입니다."
+
     private fun facts(
         period: DartReportPeriod = DartReportPeriod.Q3,
         valueScope: DartValueScope = period.valueScope,
@@ -97,10 +100,10 @@ class EarningsSentenceTemplateTests {
     fun `보고서 종류별 기간 머리문장은 값이 덮는 기간을 그대로 쓴다`() {
         // RPL-325: H1 손익은 2분기 3개월치다. "반기"로 쓰면 6개월 누적으로 읽힌다.
         val expected = mapOf(
-            DartReportPeriod.Q1 to "2025년 1분기 기준입니다. 매출액은 1,100,000원입니다.",
-            DartReportPeriod.H1 to "2025년 2분기(3개월) 기준입니다. 매출액은 1,100,000원입니다.",
-            DartReportPeriod.Q3 to "2025년 3분기(3개월) 기준입니다. 매출액은 1,100,000원입니다.",
-            DartReportPeriod.ANNUAL to "2025년 사업연도(12개월) 기준입니다. 매출액은 1,100,000원입니다.",
+            DartReportPeriod.Q1 to "2025년 1분기 기준입니다. 매출액은 1,100,000원입니다."+SRC,
+            DartReportPeriod.H1 to "2025년 2분기(3개월) 기준입니다. 매출액은 1,100,000원입니다."+SRC,
+            DartReportPeriod.Q3 to "2025년 3분기(3개월) 기준입니다. 매출액은 1,100,000원입니다."+SRC,
+            DartReportPeriod.ANNUAL to "2025년 사업연도(12개월) 기준입니다. 매출액은 1,100,000원입니다."+SRC,
         )
         for ((period, text) in expected) {
             val result = compose(listOf("REVENUE_AMOUNT"), noGrowthFacts(period = period))
@@ -114,7 +117,7 @@ class EarningsSentenceTemplateTests {
         // RPL-327 m1: 기간 표기가 매출 틀에만 있어 빠지던 문제. 틀이 하나라도 선택되면 머리문장을 항상 붙인다.
         val result = compose(listOf("OPERATING_PROFIT_AMOUNT", "OPERATING_MARGIN"), noGrowthFacts())
         assertEquals(
-            "2025년 3분기(3개월) 기준입니다. 영업이익은 110,000원입니다. 영업이익률은 10.00%입니다.",
+            "2025년 3분기(3개월) 기준입니다. 영업이익은 110,000원입니다. 영업이익률은 10.00%입니다."+SRC,
             result.text,
         )
     }
@@ -164,7 +167,7 @@ class EarningsSentenceTemplateTests {
         assertEquals(
             "2025년 3분기(3개월) 기준입니다. 직전 분기 대비 매출액은 10.00% 증가했습니다. " +
                 "직전 분기 대비 영업이익은 10.00% 증가했습니다. 전년 동기 대비 매출액은 10.00% 증가했습니다. " +
-                "전년 동기 대비 영업이익은 37.50% 증가했습니다.",
+                "전년 동기 대비 영업이익은 37.50% 증가했습니다."+SRC,
             qoq.text,
         )
         val yoy = compose(listOf("OPERATING_PROFIT_YOY"))
@@ -222,6 +225,23 @@ class EarningsSentenceTemplateTests {
         assertTrue(result.text!!.contains("전년 동기 대비 영업이익은 100.00% 감소했습니다."), result.text)
         assertFalse(result.text!!.contains("적자"), result.text)
         assertFalse(result.text!!.contains("흑자"), result.text)
+    }
+
+    @Test
+    fun `금액 틀만 골라도 출처 문장이 항상 포함된다`() {
+        // Owner 결정(2026-12-07) "항상 넣기": 출처 문장은 모델 선택과 무관하게 나간다.
+        val result = compose(listOf("REVENUE_AMOUNT"), noGrowthFacts())
+        assertEquals(EarningsInterpretationStatus.GENERATED, result.status)
+        assertEquals(
+            "2025년 3분기(3개월) 기준입니다. 매출액은 1,100,000원입니다. 출처는 DART 정기보고서(접수번호 20251114000001)입니다.",
+            result.text,
+        )
+    }
+
+    @Test
+    fun `접수번호 사실 값이 없으면 출처 문장만 빠진다`() {
+        val result = compose(listOf("REVENUE_AMOUNT"), noGrowthFacts(receipt = null))
+        assertEquals("2025년 3분기(3개월) 기준입니다. 매출액은 1,100,000원입니다.", result.text)
     }
 
     @Test
@@ -297,7 +317,7 @@ class EarningsSentenceTemplateTests {
         val f = facts(period = DartReportPeriod.ANNUAL, revenueQoq = null, opQoq = null, revenueYoy = "10.00", opYoy = "37.50")
         val result = compose(listOf("REVENUE_YOY"), f)
         assertEquals(
-            "2025년 사업연도(12개월) 기준입니다. 전년 대비 매출액은 10.00% 증가했습니다. 전년 대비 영업이익은 37.50% 증가했습니다.",
+            "2025년 사업연도(12개월) 기준입니다. 전년 대비 매출액은 10.00% 증가했습니다. 전년 대비 영업이익은 37.50% 증가했습니다."+SRC,
             result.text,
         )
         assertFalse(result.text!!.contains("전년 동기"), result.text)
@@ -309,7 +329,7 @@ class EarningsSentenceTemplateTests {
         // 매출 QoQ를 고르면 사실 값이 있는 증감 틀(YoY 매출·영업이익 포함)이 모두 나간다. 영업이익 QoQ는 값이 없어 빠진다.
         assertEquals(
             "2025년 3분기(3개월) 기준입니다. 직전 분기 대비 매출액은 10.00% 증가했습니다. " +
-                "전년 동기 대비 매출액은 10.00% 증가했습니다. 전년 동기 대비 영업이익은 37.50% 증가했습니다.",
+                "전년 동기 대비 매출액은 10.00% 증가했습니다. 전년 동기 대비 영업이익은 37.50% 증가했습니다." + SRC,
             result.text,
         )
     }
@@ -328,7 +348,7 @@ class EarningsSentenceTemplateTests {
         val f = noGrowthFacts(margin = "-5.00", opKrw = -10_000L)
         val result = compose(listOf("OPERATING_PROFIT_AMOUNT", "OPERATING_MARGIN"), f)
         assertEquals(
-            "2025년 3분기(3개월) 기준입니다. 영업이익은 -10,000원입니다. 영업이익률은 -5.00%입니다.",
+            "2025년 3분기(3개월) 기준입니다. 영업이익은 -10,000원입니다. 영업이익률은 -5.00%입니다."+SRC,
             result.text,
         )
     }
@@ -338,15 +358,16 @@ class EarningsSentenceTemplateTests {
         val f = noGrowthFacts()
         val result = compose(listOf("REVENUE_YOY", "OPERATING_MARGIN"), f)
         assertEquals(EarningsInterpretationStatus.GENERATED, result.status)
-        assertEquals("2025년 3분기(3개월) 기준입니다. 영업이익률은 10.00%입니다.", result.text)
+        assertEquals("2025년 3분기(3개월) 기준입니다. 영업이익률은 10.00%입니다."+SRC, result.text)
     }
 
     @Test
-    fun `고른 틀의 사실 값이 모두 없고 증감 사실도 없으면 문장을 만들지 않는다`() {
+    fun `고른 틀과 증감 사실이 모두 없으면 출처 문장만 남는다`() {
+        // Owner 결정(출처 항상 넣기)에 따른 결과. 분석 문장 없이 출처만 나간다. 이 동작을 바꿀지는 Owner 확인 대상이다.
         val f = noGrowthFacts()
         val result = compose(listOf("REVENUE_YOY"), f)
-        assertEquals(EarningsInterpretationStatus.OMITTED_NUMERIC_MISMATCH, result.status)
-        assertEquals(null, result.text)
+        assertEquals(EarningsInterpretationStatus.GENERATED, result.status)
+        assertEquals("2025년 3분기(3개월) 기준입니다."+SRC, result.text)
     }
 
     @Test

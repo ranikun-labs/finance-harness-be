@@ -144,10 +144,11 @@ enum class EarningsSentenceTemplate(private val builder: (EarningsFacts) -> Stri
 /** 선택된 틀 ID 목록을 검사하고 문장으로 펼친다. 허용 목록 밖이면 버린다(fail-closed). */
 internal object EarningsSentenceComposer {
     /**
-     * 증감·전환 계열(두 기준 QoQ·YoY × 매출·영업이익, 전환 틀 포함)은 모델 선택과 상관없이 항상 넣는다(Owner 결정, RPL-327).
+     * 증감·전환 계열(두 기준 QoQ·YoY × 매출·영업이익, 전환 틀 포함)과 출처 틀은 모델 선택과 상관없이 항상 넣는다(Owner 결정, RPL-327).
      * 사실 값이 없는 틀은 render가 null이라 빠진다. 한 기준만 나가면 다른 기준의 변화가 빠지므로 항상 전체를 검토한다.
      */
-    private val GROWTH_TEMPLATES: Set<EarningsSentenceTemplate> = setOf(
+    private val ALWAYS_TEMPLATES: Set<EarningsSentenceTemplate> = setOf(
+        EarningsSentenceTemplate.SOURCE_RECEIPT,
         EarningsSentenceTemplate.REVENUE_QOQ,
         EarningsSentenceTemplate.OPERATING_PROFIT_QOQ,
         EarningsSentenceTemplate.OPERATING_PROFIT_QOQ_TURN,
@@ -165,8 +166,8 @@ internal object EarningsSentenceComposer {
             EarningsSentenceTemplate.entries.firstOrNull { it.name == id }
                 ?: return EarningsInterpretation(EarningsInterpretationStatus.OMITTED_POLICY_VIOLATION, null)
         }.toMutableSet()
-        // 증감·전환 틀은 선택과 무관하게 항상 포함한다. 모델 선택은 금액·이익률·출처 틀에만 영향을 준다.
-        chosen.addAll(GROWTH_TEMPLATES)
+        // 증감·전환·출처 틀은 선택과 무관하게 항상 포함한다. 모델 선택은 금액·이익률 틀에만 영향을 준다.
+        chosen.addAll(ALWAYS_TEMPLATES)
         // 출력 순서는 틀 정의 순서로 고정한다. 모델이 고른 순서는 쓰지 않는다.
         val sentences = EarningsSentenceTemplate.entries
             .filter { it in chosen }
