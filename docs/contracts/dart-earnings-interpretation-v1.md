@@ -1,6 +1,6 @@
 # DART 기업 실적 조회·해석 API v1 (RPL-300, 1단계)
 
-이 문서는 FE가 붙을 때 기준이 되는 계약이다. 1단계는 **가짜 해석 모델**로 끝까지 연결하며, 실제 AI 호출·키·비용 한도는 2단계에서 다룬다.
+이 문서는 FE가 붙을 때 기준이 되는 계약이다. 1단계는 **가짜 해석 모델**로 끝까지 연결하며, 실제 AI 호출과 키 주입은 2단계에서 다룬다. DART 호출량을 지키는 **호출 제한과 결과 캐시**(RPL-331)는 키 주입 전에 1단계에 추가했다. 아래 "호출 제한과 캐시"를 따른다.
 
 ## 역할 분리
 
@@ -33,7 +33,7 @@
 
 ## 응답 (HTTP 200)
 
-입력 형식이 틀리면 HTTP 400 `{"code":"INVALID_REQUEST","message":"..."}`만 돌려준다. 그 밖의 결과(데이터 없음·키 없음 등)는 모두 HTTP 200이며 `status`로 구분한다.
+입력 형식이 틀리면 HTTP 400 `{"code":"INVALID_REQUEST","message":"..."}`만 돌려준다. 사용자별 호출 제한을 넘으면 HTTP 429 `{"code":"RATE_LIMITED","message":"..."}`와 `Retry-After` 헤더(초, 최소 1)를 돌려주며 DART를 호출하지 않는다. 그 밖의 결과(데이터 없음·키 없음 등)는 모두 HTTP 200이며 `status`로 구분한다.
 
 ```json
 {
@@ -112,6 +112,8 @@
 | `UPSTREAM_ERROR` | DART 응답 오류 | 없음 |
 | `DATA_SOURCE_NOT_CONFIGURED` | DART 키 미설정. DART를 호출하지 않음 | 없음 |
 
+`RATE_LIMITED`는 `status`가 아니라 HTTP 429의 `code`다(위 "응답" 참고). 캐시에서 응답해도 `status`는 원래 값을 그대로 낸다.
+
 ### `interpretation.status`
 
 | 값 | 뜻 | `text` |
@@ -121,6 +123,29 @@
 | `UNAVAILABLE` | 모델 호출 실패 또는 빈 응답 | `null` |
 | `OMITTED_NUMERIC_MISMATCH` | 고른 틀 중 사실 값이 있는 틀이 하나도 없거나, 보고서 기간 표기가 보고서 종류와 모순되어 기간 머리문장을 만들 수 없음 | `null` |
 | `OMITTED_POLICY_VIOLATION` | 모델 선택이 허용 목록 밖임(알 수 없는 틀 ID, 중복, 빈 목록) | `null` |
+
+## 호출 제한과 캐시 (RPL-331)
+
+DART 일일 한도(dev 키)를 지키고, 같은 요청이 반복 호출을 만들지 않도록 한다. 값은 Owner 확정값이며 설정으로 바꿀 수 있다.
+
+- **캐시 키**: `(stockCode, bsnsYear, period, basis)`.
+  - `basis`를 넣은 이유: 연결(`CONSOLIDATED`)과 별도(`SEPARATE`)는 DART에서 다른 재무제표를 읽으므로 같은 키면 다른 수치가 섞인다.
+  - 해석 포트는 결정적(가짜 모델)이라 키 입력이 아니다. 2단계에서 모델이 바뀌면 키에 모델 버전을 추가해야 한다.
+- **TTL**: 24시간(`finance.dart.cache.ttl-seconds`, 기본 `86400`).
+- **상한**: 저장 항목 `finance.dart.cache.max-entries`(기본 500). 넘으면 가장 오래 안 쓴 항목부터 버린다.
+- **캐시 대상**: 최상위 `status`가 `OK` 또는 `PARTIAL`이고, 조회된 직전 분기·전년 동기 값이 모두 `OK` 또는 `PARTIAL`인 결과만 캐시한다.
+  - 캐시하지 않는 것: 오류 상태, `NO_DATA`, 비교 값 한 개라도 실패한 결과, `DATA_SOURCE_NOT_CONFIGURED`.
+  - `NO_DATA`를 빼는 이유: 일시 장애가 24시간 굳는 것을 막기 위해서다. 비용은 실제로 값이 없는 요청이 다시 호출되며 한도를 쓰는 것이다.
+  - `DATA_SOURCE_NOT_CONFIGURED`는 DART를 호출하지 않으므로 캐시와 호출 제한 모두 적용하지 않는다.
+- **사용자별 호출 제한**: 캐시에 없는 요청에만 적용한다. 식별은 `CurrentUserPort`의 사용자 ID로 한다.
+  - 분당: 최근 60초 슬라이딩 창에서 5회(`finance.dart.rate-limit.per-minute`).
+  - 하루: 한국 표준시(Asia/Seoul) 달력 날짜 기준 자정에 초기화, 30회(`finance.dart.rate-limit.per-day`).
+  - 두 한도 중 하나라도 넘으면 거부한다. 거부된 요청은 카운트하지 않는다.
+  - 동시 요청도 한도를 넘지 않도록 사용자 단위로 원자적으로 판정한다.
+- **초과 응답**: HTTP 429, 본문 `code=RATE_LIMITED`, `Retry-After`는 다음 허용 시각까지 남은 초다(분당은 가장 오래된 기록 기준, 하루는 다음 자정 기준).
+- **같은 키 동시 요청(single-flight)**: 같은 키의 요청이 진행 중이면 DART를 다시 호출하지 않고 그 결과를 함께 쓴다. 별도 대기 상한은 두지 않으며 DART 클라이언트 timeout(연결 5초, 요청 15초, 한 조회당 최대 3회 호출)에 묶인다.
+- **추적 사용자 상한**: 호출 기록을 가진 사용자는 10,000명까지 메모리에 둔다. 넘으면 기록이 비어 있는 사용자를 먼저 지우고, 그래도 넘치면 새 사용자를 `RATE_LIMITED`(`Retry-After: 60`)로 거부한다(fail-closed).
+- **한계**: 캐시와 호출 카운터는 서버 프로세스 메모리에 있다. 재시작하면 초기화되고, 인스턴스가 여러 개면 인스턴스마다 따로 센다. 운영 노출 전에는 공유 저장소로 옮겨야 하며, 이는 Owner 결정이다.
 
 ## 해석 문장 생성 규칙
 
@@ -193,5 +218,5 @@
 - 실제 AI 호출: 가짜 모델만 연결했다. 키·비용 한도 준비 후 2단계에서 `EarningsInterpretationPort` 구현만 교체한다.
 - 종목코드→고유번호 매핑: 적재 로직이 아직 없어 실제 실행 시 `UNKNOWN_COMPANY`가 나온다(RPL-298 후속).
 - 운영 프로필: 등록하지 않는다. 운영 노출은 별도 Owner 결정이다.
-- 신뢰 컨텍스트(trusted-context) 경로 허용: `dev` 프로필에서만 `POST /finance/dart-earnings/analysis` 하나를 허용한다(정확한 경로·메서드 일치, 접두사·와일드카드 없음). 운영 프로필 노출과 키 주입은 별도 Owner 결정이다. 이 경로는 보안 경계 변경이므로 Draft PR 병합 전 Owner 확인을 받는다.
+- 신뢰 컨텍스트(trusted-context) 경로: 신뢰 컨텍스트 필터는 `dev`와 `finance-trusted-context-reference` 프로필에 등록되고, 두 프로필 모두에서 `POST /finance/dart-earnings/analysis` 하나만 통과시킨다(정확한 경로·메서드 일치, 접두사·와일드카드 없음). 실제 엔드포인트 컨트롤러는 `local`·`test`·`dev`에만 등록된다. 그래서 `finance-trusted-context-reference` 프로필에서는 필터를 통과해도 404가 된다. 운영 프로필 노출과 키 주입은 별도 Owner 결정이다. 이 경로는 보안 경계 변경이므로 Draft PR 병합 전 Owner 확인을 받는다.
 - 키 주입: `dev`에서 `FINANCE_DART_API_KEY`는 환경변수로만 받는다. 기본값은 빈 값이며, 비어 있으면 기동은 성공하고 `DATA_SOURCE_NOT_CONFIGURED`로 응답한다.
