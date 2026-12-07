@@ -169,12 +169,14 @@ internal object EarningsSentenceComposer {
         // 증감·전환·출처 틀은 선택과 무관하게 항상 포함한다. 모델 선택은 금액·이익률 틀에만 영향을 준다.
         chosen.addAll(ALWAYS_TEMPLATES)
         // 출력 순서는 틀 정의 순서로 고정한다. 모델이 고른 순서는 쓰지 않는다.
-        val sentences = EarningsSentenceTemplate.entries
+        val rendered = EarningsSentenceTemplate.entries
             .filter { it in chosen }
-            .mapNotNull { it.render(facts) }
-        if (sentences.isEmpty()) {
+            .mapNotNull { t -> t.render(facts)?.let { t to it } }
+        // 분석 문장(출처 제외)이 하나도 없으면 근거만 남은 해석이 되므로 전체를 생략한다(RPL-327, 계약 규칙 8).
+        if (rendered.none { it.first != EarningsSentenceTemplate.SOURCE_RECEIPT }) {
             return EarningsInterpretation(EarningsInterpretationStatus.OMITTED_NUMERIC_MISMATCH, null)
         }
+        val sentences = rendered.map { it.second }
         // 기간 머리문장은 항상 맨 앞에 붙인다. 기간을 알 수 없으면 해석 전체를 생략한다.
         val heading = facts.periodHeading()
             ?: return EarningsInterpretation(EarningsInterpretationStatus.OMITTED_NUMERIC_MISMATCH, null)

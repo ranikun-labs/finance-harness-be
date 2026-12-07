@@ -362,12 +362,12 @@ class EarningsSentenceTemplateTests {
     }
 
     @Test
-    fun `고른 틀과 증감 사실이 모두 없으면 출처 문장만 남는다`() {
-        // Owner 결정(출처 항상 넣기)에 따른 결과. 분석 문장 없이 출처만 나간다. 이 동작을 바꿀지는 Owner 확인 대상이다.
+    fun `고른 틀과 증감 사실이 모두 없으면 출처만 남기지 않고 전체를 생략한다`() {
+        // RPL-327: 출처는 분석 문장에 붙는 근거다. 분석 문장이 없으면 해석 전체를 생략한다(계약 규칙 8).
         val f = noGrowthFacts()
         val result = compose(listOf("REVENUE_YOY"), f)
-        assertEquals(EarningsInterpretationStatus.GENERATED, result.status)
-        assertEquals("2025년 3분기(3개월) 기준입니다."+SRC, result.text)
+        assertEquals(EarningsInterpretationStatus.OMITTED_NUMERIC_MISMATCH, result.status)
+        assertEquals(null, result.text)
     }
 
     @Test
