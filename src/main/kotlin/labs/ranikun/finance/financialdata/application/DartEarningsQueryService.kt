@@ -84,16 +84,13 @@ class DartEarningsQueryService(
             originalUrl = current.originalUrl,
         )
         // 모델 예외 메시지는 버린다(외부 응답·키가 섞일 수 있음). 분류 결과만 남긴다.
-        val text = try {
-            interpreter.interpret(facts)
+        val selected = try {
+            interpreter.selectTemplates(facts)
         } catch (_: Exception) {
             null
         }
-        val status = EarningsInterpretationGuard.verdict(text, facts)
-        return EarningsInterpretation(
-            status = status,
-            text = if (status == EarningsInterpretationStatus.GENERATED) text else null,
-        )
+        // 문장은 코드가 소유한 틀로만 만든다. 모델 출력은 틀 ID 목록이고, 자유 문장은 응답에 들어갈 수 없다.
+        return EarningsSentenceComposer.compose(selected, facts)
     }
 
     private fun DartToolStatus.toQueryStatus(): EarningsQueryStatus = when (this) {
