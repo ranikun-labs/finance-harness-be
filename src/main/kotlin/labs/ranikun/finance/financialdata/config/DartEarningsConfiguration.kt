@@ -2,13 +2,18 @@ package labs.ranikun.finance.financialdata.config
 
 import labs.ranikun.finance.financialdata.adapter.DartOpenApiGateway
 import labs.ranikun.finance.financialdata.adapter.DeterministicEarningsInterpretationAdapter
+import labs.ranikun.finance.financialdata.application.DartEarningsQueryGuard
 import labs.ranikun.finance.financialdata.application.DartEarningsQueryService
+import labs.ranikun.finance.financialdata.application.DartEarningsRateLimiter
+import labs.ranikun.finance.financialdata.application.DartEarningsResultCache
 import labs.ranikun.finance.financialdata.application.DartEarningsTool
 import labs.ranikun.finance.financialdata.application.EarningsInterpretationPort
 import org.springframework.beans.factory.annotation.Value
 import org.springframework.context.annotation.Bean
 import org.springframework.context.annotation.Configuration
 import org.springframework.context.annotation.Profile
+import java.time.Clock
+import java.time.Duration
 
 /**
  * 기업 실적 질의(RPL-300 1단계) 배선. local/test/dev에서만 등록하며 prod·production에는 등록하지 않는다.
@@ -37,4 +42,26 @@ class DartEarningsConfiguration {
         dataSourceConfigured = apiKey.isNotBlank(),
         interpreter = interpreter,
     )
+
+    /**
+     * DART 호출량 보호(RPL-331): 결과 캐시 + 사용자별 호출 제한 + 같은 키 single-flight.
+     * 값은 계약 "호출 제한과 캐시"의 Owner 확정값이며 설정으로 바꿀 수 있다.
+     */
+    @Bean
+    fun dartEarningsQueryGuard(
+        service: DartEarningsQueryService,
+        @Value("\${finance.dart.api-key:}") apiKey: String,
+        @Value("\${finance.dart.cache.ttl-seconds:86400}") cacheTtlSeconds: Long,
+        @Value("\${finance.dart.cache.max-entries:500}") cacheMaxEntries: Int,
+        @Value("\${finance.dart.rate-limit.per-minute:5}") perMinute: Int,
+        @Value("\${finance.dart.rate-limit.per-day:30}") perDay: Int,
+    ): DartEarningsQueryGuard {
+        val clock = Clock.systemUTC()
+        return DartEarningsQueryGuard(
+            service = service,
+            dataSourceConfigured = apiKey.isNotBlank(),
+            cache = DartEarningsResultCache(Duration.ofSeconds(cacheTtlSeconds), cacheMaxEntries, clock),
+            limiter = DartEarningsRateLimiter(perMinute, perDay, clock),
+        )
+    }
 }

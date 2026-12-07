@@ -3,7 +3,10 @@ package labs.ranikun.finance.financialdata.web
 import labs.ranikun.finance.financialdata.CountingDartGateway
 import labs.ranikun.finance.financialdata.DartEarningsFixtures
 import labs.ranikun.finance.financialdata.adapter.DeterministicEarningsInterpretationAdapter
+import labs.ranikun.finance.financialdata.application.DartEarningsQueryGuard
 import labs.ranikun.finance.financialdata.application.DartEarningsQueryService
+import labs.ranikun.finance.financialdata.application.DartEarningsRateLimiter
+import labs.ranikun.finance.financialdata.application.DartEarningsResultCache
 import labs.ranikun.finance.identity.application.CurrentUserPort
 import labs.ranikun.finance.identity.application.IdentityUserId
 import org.junit.jupiter.api.Test
@@ -11,6 +14,11 @@ import org.springframework.http.MediaType
 import org.springframework.test.web.servlet.MockMvc
 import org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post
 import org.springframework.test.web.servlet.result.MockMvcResultMatchers.content
+import org.springframework.test.web.servlet.result.MockMvcResultMatchers.header
+import java.time.Clock
+import java.time.Duration
+import java.time.Instant
+import java.time.ZoneOffset
 import org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath
 import org.springframework.test.web.servlet.result.MockMvcResultMatchers.status
 import org.springframework.test.web.servlet.setup.MockMvcBuilders
@@ -24,13 +32,41 @@ class DartEarningsControllerTests {
         override fun currentUserId() = IdentityUserId("test-user")
     }
 
-    private fun mvc(configured: Boolean, gateway: CountingDartGateway): MockMvc {
+    private fun mvc(configured: Boolean, gateway: CountingDartGateway): MockMvc =
+        MockMvcBuilders.standaloneSetup(DartEarningsController(guard(configured, gateway), currentUser)).build()
+
+    private fun guard(configured: Boolean, gateway: CountingDartGateway): DartEarningsQueryGuard {
         val service = DartEarningsQueryService(
             DartEarningsFixtures.tool(gateway),
             configured,
             DeterministicEarningsInterpretationAdapter(),
         )
-        return MockMvcBuilders.standaloneSetup(DartEarningsController(service, currentUser)).build()
+        val clock = Clock.fixed(Instant.parse("2026-12-07T00:00:00Z"), ZoneOffset.UTC)
+        return DartEarningsQueryGuard(
+            service = service,
+            dataSourceConfigured = configured,
+            cache = DartEarningsResultCache(Duration.ofHours(24), 500, clock),
+            limiter = DartEarningsRateLimiter(perMinute = 5, perDay = 30, clock = clock),
+        )
+    }
+
+    @Test
+    fun `분당 6번째 요청은 429 RATE_LIMITED와 Retry-After를 돌려주고 DART를 더 부르지 않는다`() {
+        val gateway = CountingDartGateway(emptyMap())
+        val mvc = mvc(configured = true, gateway = gateway)
+        // 연도를 바꿔 캐시가 끼어들지 않게 한다(NO_DATA는 캐시하지 않으므로 매번 DART를 부른다).
+        for (year in 2015..2019) {
+            mvc.perform(post("/finance/dart-earnings/analysis").contentType(MediaType.APPLICATION_JSON)
+                .content("""{"stockCode":"900001","bsnsYear":$year,"period":"Q3"}"""))
+                .andExpect(status().isOk)
+        }
+        val callsBefore = gateway.calls
+        mvc.perform(post("/finance/dart-earnings/analysis").contentType(MediaType.APPLICATION_JSON)
+            .content("""{"stockCode":"900001","bsnsYear":2020,"period":"Q3"}"""))
+            .andExpect(status().isTooManyRequests)
+            .andExpect(header().exists("Retry-After"))
+            .andExpect(jsonPath("$.code").value("RATE_LIMITED"))
+        org.junit.jupiter.api.Assertions.assertEquals(callsBefore, gateway.calls)
     }
 
     private val validBody = """{"stockCode":"900001","bsnsYear":2025,"period":"Q3","basis":"CONSOLIDATED"}"""
