@@ -68,18 +68,26 @@ class DartEarningsQueryService(
         val current = analysis.current
         val revenue = current.revenueKrw ?: return EarningsInterpretation(EarningsInterpretationStatus.SKIPPED, null)
         val operatingProfit = current.operatingProfitKrw ?: return EarningsInterpretation(EarningsInterpretationStatus.SKIPPED, null)
+        val previousQuarter = analysis.previousQuarter
+        val priorYear = analysis.priorYear
         val facts = EarningsFacts(
             stockCode = stockCode,
             bsnsYear = analysis.current.bsnsYear,
             period = period,
             basis = basis,
+            valueScope = current.valueScope,
+            fiscalQuarter = current.fiscalQuarter,
             revenueKrw = revenue,
             operatingProfitKrw = operatingProfit,
             operatingMarginPct = analysis.operatingMarginPct,
-            revenueQoqPct = analysis.revenueQoqPct,
-            operatingProfitQoqPct = analysis.operatingProfitQoqPct,
-            revenueYoyPct = analysis.revenueYoyPct,
-            operatingProfitYoyPct = analysis.operatingProfitYoyPct,
+            // 증감률 문장은 기준값(영업이익은 이번 값도)이 양수일 때만 쓴다. 적자 축소가 "증가"로 읽히는 것을 막는다(계약 규칙 7).
+            // metrics 응답 값은 바꾸지 않는다(외부 응답 구조·값 불변).
+            revenueQoqPct = analysis.revenueQoqPct.takeIf { previousQuarter?.revenueKrw.isPositive() },
+            operatingProfitQoqPct = analysis.operatingProfitQoqPct
+                .takeIf { previousQuarter?.operatingProfitKrw.isPositive() && operatingProfit > 0L },
+            revenueYoyPct = analysis.revenueYoyPct.takeIf { priorYear?.revenueKrw.isPositive() },
+            operatingProfitYoyPct = analysis.operatingProfitYoyPct
+                .takeIf { priorYear?.operatingProfitKrw.isPositive() && operatingProfit > 0L },
             receiptNo = current.rceptNo,
             originalUrl = current.originalUrl,
         )
@@ -92,6 +100,8 @@ class DartEarningsQueryService(
         // 문장은 코드가 소유한 틀로만 만든다. 모델 출력은 틀 ID 목록이고, 자유 문장은 응답에 들어갈 수 없다.
         return EarningsSentenceComposer.compose(selected, facts)
     }
+
+    private fun Long?.isPositive(): Boolean = this != null && this > 0L
 
     private fun DartToolStatus.toQueryStatus(): EarningsQueryStatus = when (this) {
         DartToolStatus.OK -> EarningsQueryStatus.OK
