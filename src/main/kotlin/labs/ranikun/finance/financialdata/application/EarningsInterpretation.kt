@@ -23,6 +23,10 @@ data class EarningsFacts(
     val fiscalQuarter: DartFiscalQuarter?,
     val revenueKrw: Long,
     val operatingProfitKrw: Long,
+    /** 직전 분기 영업이익 원값. 흑자·적자 전환 문장의 부호 판정에만 쓴다(증감률 계산에는 쓰지 않는다). */
+    val previousQuarterOperatingProfitKrw: Long?,
+    /** 전년 동기 영업이익 원값. 흑자·적자 전환 문장의 부호 판정에만 쓴다. */
+    val priorYearOperatingProfitKrw: Long?,
     val operatingMarginPct: BigDecimal?,
     val revenueQoqPct: BigDecimal?,
     val operatingProfitQoqPct: BigDecimal?,
@@ -33,7 +37,7 @@ data class EarningsFacts(
 ) {
     /**
      * 보고서 기간 표기. 사실 값(valueScope·fiscalQuarter)에서 만든다.
-     * 보고서 종류(period)와 사실 값이 모순되면 null이라 해당 문장 틀을 생략한다.
+     * 보고서 종류(period)와 사실 값이 모순되면 null이라 해석 전체를 생략한다.
      */
     fun periodLabel(): String? {
         if (valueScope != period.valueScope || fiscalQuarter != period.fiscalQuarter) return null
@@ -47,6 +51,9 @@ data class EarningsFacts(
             }
         }
     }
+
+    /** 해석 문장 맨 앞의 기간 머리문장. 기간 표기가 없으면 null이고, 그때 해석 전체를 생략한다(fail-closed). */
+    fun periodHeading(): String? = periodLabel()?.let { "${bsnsYear}년 $it 기준입니다." }
 }
 
 /**
@@ -67,7 +74,10 @@ enum class EarningsInterpretationStatus {
     /** 모델 호출 실패 또는 응답 없음(null). 문장 없음. */
     UNAVAILABLE,
 
-    /** 고른 문장 틀 중 사실 값이 있는 틀이 하나도 없어 문장을 만들 수 없음. */
+    /**
+     * 사실 값과 맞지 않아 문장을 만들 수 없음: 고른 틀 중 사실 값이 있는 틀이 하나도 없거나,
+     * 보고서 기간 표기가 보고서 종류와 모순되어 기간 머리문장을 만들 수 없음.
+     */
     OMITTED_NUMERIC_MISMATCH,
 
     /** 모델 선택이 허용 목록 밖임(알 수 없는 틀 ID, 중복 ID, 빈 목록). */
@@ -79,16 +89,19 @@ enum class EarningsInterpretationStatus {
  * 자유 문장이 응답에 들어갈 경로가 없으므로, 틀린 숫자·방향·항목·권유 문장이 구조적으로 나올 수 없다.
  * R1·Delta 반례(V1~V7·N1·S1·A~M)는 모두 모델이 쓴 자유 문장을 전제로 하므로 이 구조에서 성립하지 않는다.
  * 방향어는 증감률의 부호로만 정하며, 값은 절댓값으로 쓴다(방향어가 부호를 대신한다).
+ * 기간 머리문장은 이 열거에 없다. 틀이 하나라도 선택되면 EarningsSentenceComposer가 항상 앞에 붙인다.
  * 열거 순서가 응답 문장의 출력 순서다(계약 문서 규칙 3).
  */
 enum class EarningsSentenceTemplate(private val builder: (EarningsFacts) -> String?) {
-    REVENUE_AMOUNT({ f -> f.periodLabel()?.let { "${f.bsnsYear}년 $it 기준 매출액은 ${formatKrw(f.revenueKrw)}입니다." } }),
+    REVENUE_AMOUNT({ f -> "매출액은 ${formatKrw(f.revenueKrw)}입니다." }),
     OPERATING_PROFIT_AMOUNT({ f -> "영업이익은 ${formatKrw(f.operatingProfitKrw)}입니다." }),
     OPERATING_MARGIN({ f -> f.operatingMarginPct?.let { "영업이익률은 ${formatPct(it)}입니다." } }),
     REVENUE_QOQ({ f -> f.revenueQoqPct?.let { growthSentence("직전 분기 대비 매출액", it) } }),
     OPERATING_PROFIT_QOQ({ f -> f.operatingProfitQoqPct?.let { growthSentence("직전 분기 대비 영업이익", it) } }),
-    REVENUE_YOY({ f -> f.revenueYoyPct?.let { growthSentence("전년 동기 대비 매출액", it) } }),
-    OPERATING_PROFIT_YOY({ f -> f.operatingProfitYoyPct?.let { growthSentence("전년 동기 대비 영업이익", it) } }),
+    OPERATING_PROFIT_QOQ_TURN({ f -> turnSentence("직전 분기 대비", f.previousQuarterOperatingProfitKrw, f.operatingProfitKrw) }),
+    REVENUE_YOY({ f -> f.revenueYoyPct?.let { growthSentence("${yoyBase(f)} 매출액", it) } }),
+    OPERATING_PROFIT_YOY({ f -> f.operatingProfitYoyPct?.let { growthSentence("${yoyBase(f)} 영업이익", it) } }),
+    OPERATING_PROFIT_YOY_TURN({ f -> turnSentence(yoyBase(f), f.priorYearOperatingProfitKrw, f.operatingProfitKrw) }),
     SOURCE_RECEIPT({ f -> f.receiptNo?.let { "출처는 DART 정기보고서(접수번호 $it)입니다." } }),
     ;
 
@@ -101,18 +114,41 @@ enum class EarningsSentenceTemplate(private val builder: (EarningsFacts) -> Stri
             1 -> "${subject}은 ${formatPct(value)} 증가했습니다."
             else -> "${subject}은 ${formatPct(value.abs())} 감소했습니다."
         }
+
+        /**
+         * 흑자·적자 전환 문장. 방향어 없이 상태만 쓴다(적자 축소를 "증가"로 읽히게 하지 않는다).
+         * 0은 흑자도 적자도 아니므로 기준값 또는 이번 값이 0이면 null(문장 생략).
+         * 둘 다 양수면 증감률 틀이 맡으므로 null이다.
+         */
+        fun turnSentence(subject: String, base: Long?, current: Long): String? {
+            if (base == null || base == 0L || current == 0L) return null
+            return when {
+                base > 0L && current < 0L -> "$subject 영업이익은 적자로 전환했습니다."
+                base < 0L && current > 0L -> "$subject 영업이익은 흑자로 전환했습니다."
+                base < 0L && current < 0L -> "$subject 영업이익은 적자가 이어졌습니다."
+                else -> null
+            }
+        }
+
+        /** 연간 값은 "전년 대비", 분기 값은 "전년 동기 대비"로 쓴다. */
+        fun yoyBase(facts: EarningsFacts): String =
+            if (facts.valueScope == DartValueScope.ANNUAL_12M) "전년 대비" else "전년 동기 대비"
     }
 }
 
 /** 선택된 틀 ID 목록을 검사하고 문장으로 펼친다. 허용 목록 밖이면 버린다(fail-closed). */
 internal object EarningsSentenceComposer {
     /**
-     * 증감 틀은 같은 기준(QoQ·YoY)의 매출·영업이익 짝으로만 쓴다.
-     * 한쪽만 나가면 어느 항목이 올랐는지 빠진 문장이 되므로, 모델이 한쪽만 골라도 짝을 채운다.
+     * 증감 계열(매출·영업이익 증감률, 영업이익 전환 문장, 두 기준 QoQ·YoY 모두)은 하나라도 고르면 전부 포함한다.
+     * 한 기준만 나가면 다른 기준의 변화가 빠진 문장이 되므로, 사실 값이 있는 증감 계열 틀은 모두 나간다.
      */
-    private val GROWTH_PAIRS: List<Set<EarningsSentenceTemplate>> = listOf(
-        setOf(EarningsSentenceTemplate.REVENUE_QOQ, EarningsSentenceTemplate.OPERATING_PROFIT_QOQ),
-        setOf(EarningsSentenceTemplate.REVENUE_YOY, EarningsSentenceTemplate.OPERATING_PROFIT_YOY),
+    private val GROWTH_TEMPLATES: Set<EarningsSentenceTemplate> = setOf(
+        EarningsSentenceTemplate.REVENUE_QOQ,
+        EarningsSentenceTemplate.OPERATING_PROFIT_QOQ,
+        EarningsSentenceTemplate.OPERATING_PROFIT_QOQ_TURN,
+        EarningsSentenceTemplate.REVENUE_YOY,
+        EarningsSentenceTemplate.OPERATING_PROFIT_YOY,
+        EarningsSentenceTemplate.OPERATING_PROFIT_YOY_TURN,
     )
 
     fun compose(selected: List<String>?, facts: EarningsFacts): EarningsInterpretation {
@@ -124,9 +160,8 @@ internal object EarningsSentenceComposer {
             EarningsSentenceTemplate.entries.firstOrNull { it.name == id }
                 ?: return EarningsInterpretation(EarningsInterpretationStatus.OMITTED_POLICY_VIOLATION, null)
         }.toMutableSet()
-        for (pair in GROWTH_PAIRS) {
-            if (pair.any { it in chosen }) chosen.addAll(pair)
-        }
+        // 사실 값이 있는 증감 틀을 고른 경우에만 전체를 채운다. 값이 없는 증감 틀 선택만으로 다른 기준 문장이 나가지 않게 한다.
+        if (chosen.any { it in GROWTH_TEMPLATES && it.render(facts) != null }) chosen.addAll(GROWTH_TEMPLATES)
         // 출력 순서는 틀 정의 순서로 고정한다. 모델이 고른 순서는 쓰지 않는다.
         val sentences = EarningsSentenceTemplate.entries
             .filter { it in chosen }
@@ -134,7 +169,13 @@ internal object EarningsSentenceComposer {
         if (sentences.isEmpty()) {
             return EarningsInterpretation(EarningsInterpretationStatus.OMITTED_NUMERIC_MISMATCH, null)
         }
-        return EarningsInterpretation(EarningsInterpretationStatus.GENERATED, sentences.joinToString(" "))
+        // 기간 머리문장은 항상 맨 앞에 붙인다. 기간을 알 수 없으면 해석 전체를 생략한다.
+        val heading = facts.periodHeading()
+            ?: return EarningsInterpretation(EarningsInterpretationStatus.OMITTED_NUMERIC_MISMATCH, null)
+        return EarningsInterpretation(
+            EarningsInterpretationStatus.GENERATED,
+            (listOf(heading) + sentences).joinToString(" "),
+        )
     }
 }
 
