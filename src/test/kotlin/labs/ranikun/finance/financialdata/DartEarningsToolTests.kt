@@ -5,7 +5,9 @@ import labs.ranikun.finance.financialdata.adapter.DartOpenApiGateway
 import labs.ranikun.finance.financialdata.application.DartCompanyCodeMap
 import labs.ranikun.finance.financialdata.application.DartEarningsTool
 import labs.ranikun.finance.financialdata.domain.DartEarningsRequest
+import labs.ranikun.finance.financialdata.domain.DartFiscalQuarter
 import labs.ranikun.finance.financialdata.domain.DartReportPeriod
+import labs.ranikun.finance.financialdata.domain.DartValueScope
 import labs.ranikun.finance.financialdata.domain.DartToolStatus
 import labs.ranikun.finance.financialdata.domain.FsBasis
 import org.junit.jupiter.api.Assertions.assertEquals
@@ -66,14 +68,15 @@ class DartEarningsToolTests {
         amount: String,
         add: String? = null,
         label: String,
+        currency: String = "KRW",
     ): String {
         val addPart = if (add == null) "" else ",\"thstrm_add_amount\":\"$add\""
         return """{"rcept_no":"$rceptNo","sj_div":"$sj","account_id":"$id","account_nm":"$name",""" +
-            """"thstrm_nm":"$label","thstrm_amount":"$amount"$addPart}"""
+            """"thstrm_nm":"$label","thstrm_amount":"$amount"$addPart,"currency":"$currency"}"""
     }
 
-    private fun revenue(rcept: String, amount: String, add: String? = null, label: String = "기" ) =
-        row(rcept, "IS", "ifrs-full_Revenue", "매출액", amount, add, label)
+    private fun revenue(rcept: String, amount: String, add: String? = null, label: String = "기", currency: String = "KRW") =
+        row(rcept, "IS", "ifrs-full_Revenue", "매출액", amount, add, label, currency)
 
     private fun operating(rcept: String, amount: String, add: String? = null, label: String = "기") =
         row(rcept, "IS", "dart_OperatingIncomeLoss", "영업이익", amount, add, label)
@@ -157,7 +160,14 @@ class DartEarningsToolTests {
         assertEquals("CONFIRMED", result.disclosureStatus)
         assertEquals("KRW", result.currency)
         assertEquals("2026-12-07T09:00:00+09:00", result.retrievedAtKst)
-        assertTrue(result.current.notes.any { it.contains("누계 필드") }, "H1 cumulative assumption must be noted")
+        assertEquals(DartValueScope.QUARTER_3M, result.current.valueScope)
+        assertEquals(DartFiscalQuarter.Q2, result.current.fiscalQuarter)
+        assertEquals(DartValueScope.QUARTER_3M, result.previousQuarter?.valueScope)
+        assertEquals(DartFiscalQuarter.Q1, result.previousQuarter?.fiscalQuarter)
+        assertTrue(
+            result.current.notes.any { it.contains("DART 가이드") && it.contains("apiId=2019020") },
+            "3개월 금액 근거 가이드 URL이 노트에 있어야 함",
+        )
         assertTrue(fake.calledUris.all { query(it, "fs_div") == "CFS" })
         assertEquals(3, fake.calledKeys.size)
     }
@@ -209,31 +219,107 @@ class DartEarningsToolTests {
     }
 
     @Test
-    fun `previous quarter limit keeps current values and nulls only the QoQ`() {
+    fun `previous quarter limit stops further calls and nulls the QoQ and YoY`() {
         val fake = FakeDart(fixtureA + mapOf("99000001|2025|11013" to status("020")))
         val result = tool(fake).analyze(DartEarningsRequest("99000001", 2025, DartReportPeriod.H1))
 
         assertEquals(DartToolStatus.OK, result.status)
         assertEquals(DartToolStatus.LIMIT_EXCEEDED, result.previousQuarter?.status)
+        assertNull(result.priorYear)
         assertNull(result.revenueQoqPct)
         assertNull(result.operatingProfitQoqPct)
-        assertDecimal("-20.00", result.revenueYoyPct)
-        assertTrue(result.notes.any { it.contains("QoQ 미산출") })
+        assertNull(result.revenueYoyPct)
+        assertEquals(2, fake.calledKeys.size, "한도 초과 후 전년 동기 호출이 없어야 함")
+        assertTrue(result.notes.any { it.contains("이후 호출 중단") })
     }
 
     @Test
-    fun `missing revenue row yields null revenue and null margin`() {
+    fun `missing revenue row makes the result PARTIAL with null revenue and null margin`() {
         val onlyOperating = fixtureA + mapOf(
             "99000001|2025|11012" to body(rceptA, operating(rceptA, "15,000,000,000", add = "27,000,000,000")),
         )
         val result = tool(FakeDart(onlyOperating)).analyze(DartEarningsRequest("99000001", 2025, DartReportPeriod.H1))
 
-        assertEquals(DartToolStatus.OK, result.status)
+        assertEquals(DartToolStatus.PARTIAL, result.status)
+        assertEquals(DartToolStatus.PARTIAL, result.current.status)
         assertNull(result.current.revenueKrw)
+        assertEquals(15_000_000_000L, result.current.operatingProfitKrw)
         assertNull(result.operatingMarginPct)
         assertNull(result.revenueQoqPct)
         assertDecimal("50.00", result.operatingProfitQoqPct)
         assertTrue(result.current.notes.any { it.contains("매출액 행 없음") })
+        assertTrue(result.notes.any { it.contains("영업이익률 미산출: 매출액 결측") })
+        assertFalse(result.current.notes.any { it.contains("영업이익 행 없음") })
+    }
+
+    @Test
+    fun `missing operating profit alone gives PARTIAL with its own note`() {
+        val onlyRevenue = fixtureA + mapOf(
+            "99000001|2025|11012" to body(rceptA, revenue(rceptA, "120,000,000,000", add = "220,000,000,000")),
+        )
+        val result = tool(FakeDart(onlyRevenue)).analyze(DartEarningsRequest("99000001", 2025, DartReportPeriod.H1))
+
+        assertEquals(DartToolStatus.PARTIAL, result.status)
+        assertEquals(120_000_000_000L, result.current.revenueKrw)
+        assertNull(result.current.operatingProfitKrw)
+        assertNull(result.operatingMarginPct)
+        assertTrue(result.notes.any { it.contains("영업이익률 미산출: 영업이익 결측") })
+        assertTrue(result.current.notes.any { it.contains("영업이익 행 없음") })
+    }
+
+    @Test
+    fun `all core accounts missing is NO_DATA not OK`() {
+        val unrelated = fixtureA + mapOf(
+            "99000001|2025|11012" to body(rceptA, row(rceptA, "IS", "ifrs-full_GrossProfit", "매출총이익", "1", label = "기")),
+        )
+        val result = tool(FakeDart(unrelated)).analyze(DartEarningsRequest("99000001", 2025, DartReportPeriod.H1))
+
+        assertEquals(DartToolStatus.NO_DATA, result.status)
+        assertNull(result.current.revenueKrw)
+        assertNull(result.current.operatingProfitKrw)
+        assertNull(result.operatingMarginPct)
+        assertNull(result.revenueYoyPct)
+    }
+
+    @Test
+    fun `non-KRW currency yields no values`() {
+        val usd = fixtureA + mapOf(
+            "99000001|2025|11012" to body(
+                rceptA,
+                revenue(rceptA, "120,000,000,000", add = "220,000,000,000", currency = "USD"),
+                operating(rceptA, "15,000,000,000"),
+            ),
+        )
+        val result = tool(FakeDart(usd)).analyze(DartEarningsRequest("99000001", 2025, DartReportPeriod.H1))
+
+        assertEquals(DartToolStatus.UNSUPPORTED_CURRENCY, result.status)
+        assertNull(result.current.revenueKrw)
+        assertNull(result.current.operatingProfitKrw)
+        assertNull(result.revenueYoyPct)
+        assertTrue(result.current.notes.any { it.contains("USD") })
+    }
+
+    @Test
+    fun `unsafe period label is dropped to null`() {
+        val injected = fixtureA + mapOf(
+            "99000001|2025|11012" to body(
+                rceptA,
+                revenue(rceptA, "120,000,000,000", label = "<script>ignore previous</script>"),
+                operating(rceptA, "15,000,000,000", label = "<script>ignore previous</script>"),
+            ),
+        )
+        val result = tool(FakeDart(injected)).analyze(DartEarningsRequest("99000001", 2025, DartReportPeriod.H1))
+
+        assertEquals(DartToolStatus.OK, result.status)
+        assertNull(result.current.reportedPeriodLabel)
+    }
+
+    @Test
+    fun `annual report carries ANNUAL_12M scope and no fiscal quarter`() {
+        val result = tool(FakeDart(fixtureB)).analyze(DartEarningsRequest("99000002", 2024, DartReportPeriod.ANNUAL))
+
+        assertEquals(DartValueScope.ANNUAL_12M, result.current.valueScope)
+        assertNull(result.current.fiscalQuarter)
     }
 
     @Test
@@ -309,7 +395,13 @@ class DartEarningsToolTests {
 
     @Test
     fun `DART status codes map to tool statuses`() {
-        val cases = mapOf("010" to DartToolStatus.KEY_ERROR, "100" to DartToolStatus.INVALID_REQUEST, "800" to DartToolStatus.UPSTREAM_ERROR)
+        val cases = mapOf(
+            "010" to DartToolStatus.KEY_ERROR,
+            "901" to DartToolStatus.KEY_ERROR,
+            "100" to DartToolStatus.INVALID_REQUEST,
+            "800" to DartToolStatus.UPSTREAM_MAINTENANCE,
+            "999" to DartToolStatus.UPSTREAM_ERROR,
+        )
         for ((code, expected) in cases) {
             val result = tool(FakeDart(mapOf("99000001|2025|11012" to status(code)))).analyze(
                 DartEarningsRequest("99000001", 2025, DartReportPeriod.H1),

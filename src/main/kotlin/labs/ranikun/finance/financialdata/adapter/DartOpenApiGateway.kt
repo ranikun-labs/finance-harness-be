@@ -75,9 +75,10 @@ internal fun parseDartBody(body: String, mapper: JsonMapper): DartStatementsResu
     when (code) {
         "000" -> Unit
         "013" -> return DartStatementsResult.Failed(DartToolStatus.NO_DATA)
-        "010", "011", "012" -> return DartStatementsResult.Failed(DartToolStatus.KEY_ERROR)
+        "010", "011", "012", "901" -> return DartStatementsResult.Failed(DartToolStatus.KEY_ERROR)
         "020", "021" -> return DartStatementsResult.Failed(DartToolStatus.LIMIT_EXCEEDED)
         "100" -> return DartStatementsResult.Failed(DartToolStatus.INVALID_REQUEST)
+        "800" -> return DartStatementsResult.Failed(DartToolStatus.UPSTREAM_MAINTENANCE)
         else -> return DartStatementsResult.Failed(DartToolStatus.UPSTREAM_ERROR)
     }
 
@@ -94,12 +95,14 @@ internal fun parseDartBody(body: String, mapper: JsonMapper): DartStatementsResu
                 thstrmName = node.textOrNull("thstrm_nm"),
                 thstrmAmount = node.textOrNull("thstrm_amount"),
                 thstrmAddAmount = node.textOrNull("thstrm_add_amount"),
+                currency = node.textOrNull("currency"),
             ),
         )
     }
     if (rows.isEmpty()) return DartStatementsResult.Failed(DartToolStatus.NO_DATA)
     val rceptNo = rows.map { it.rceptNo }.firstOrNull { !it.isNullOrBlank() }
-    return DartStatementsResult.Ok(rceptNo = rceptNo, rows = rows)
+    val currency = rows.map { it.currency }.firstOrNull { !it.isNullOrBlank() }
+    return DartStatementsResult.Ok(rceptNo = rceptNo, currency = currency, rows = rows)
 }
 
 private fun JsonNode.textOrNull(key: String): String? {
