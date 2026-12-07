@@ -157,6 +157,8 @@ class FinanceTrustedContextFilter(
     }
 
     private fun isSupportedRoute(method: String, path: String): Boolean = when {
+        // 정확한 경로·메서드 하나만 허용한다. 접두사·와일드카드·대소문자 완화 금지(docs/contracts/finance-trusted-context-v1.md).
+        path == DART_EARNINGS_ANALYSIS_PATH -> method == "POST"
         path == "$JOURNAL_PATH/deleted" -> method == "GET"
         (path.endsWith("/delete") || path.endsWith("/restore")) &&
             LOWERCASE_JOURNAL_ID.matches(path.substringBeforeLast('/')) -> method == "POST"
@@ -188,6 +190,7 @@ class FinanceTrustedContextFilter(
 
         const val FINANCE_PREFIX = "/finance"
         const val JOURNAL_PATH = "/finance/journals"
+        const val DART_EARNINGS_ANALYSIS_PATH = "/finance/dart-earnings/analysis"
         const val MAX_CONTEXT_BYTES = 2048
         const val MAX_SUBJECT_BYTES = 256
 
