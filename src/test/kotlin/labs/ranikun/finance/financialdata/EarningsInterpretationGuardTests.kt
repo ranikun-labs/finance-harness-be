@@ -131,4 +131,100 @@ class EarningsInterpretationGuardTests {
             verdict("2025년 3분기 기준 매출액은 1,100,000원입니다."),
         )
     }
+
+    @Test
+    fun `A 매출 증가인데 감소라고 쓰면 버린다`() {
+        assertEquals(mismatch, verdict("전년 동기 대비 매출액은 감소했습니다."))
+    }
+
+    @Test
+    fun `K 영업이익 감소인데 크게 늘었다고 쓰면 버린다`() {
+        assertEquals(mismatch, verdict("영업이익이 크게 늘었습니다.", facts(opYoy = "-5.00")))
+    }
+
+    @Test
+    fun `B 증감률 37_50 을 줄었다고 쓰면 버린다`() {
+        assertEquals(mismatch, verdict("전년 동기 대비 영업이익 증감률은 37.50%로 줄었습니다."))
+    }
+
+    @Test
+    fun `L 양의 증감률을 역성장이라고 쓰면 버린다`() {
+        assertEquals(mismatch, verdict("전년 동기 대비 매출액 증감률은 10.00%로 역성장했습니다."))
+    }
+
+    @Test
+    fun `C 음의 증감률을 급증이라고 쓰면 버린다`() {
+        assertEquals(mismatch, verdict("전년 동기 대비 매출액 증감률은 -5.00%로 급증했습니다.", facts(revenueYoy = "-5.00")))
+    }
+
+    @Test
+    fun `F 음의 증감률 매출을 전년 대비 증가라고 쓰면 버린다`() {
+        assertEquals(
+            mismatch,
+            verdict("매출액은 1,100,000원으로 전년 동기 대비 증가했습니다.", facts(revenueYoy = "-5.00")),
+        )
+    }
+
+    @Test
+    fun `I 금액만 있고 방향 표현이 있으면 버린다`() {
+        assertEquals(mismatch, verdict("영업이익은 110,000원으로 감소했습니다."))
+    }
+
+    @Test
+    fun `D 매출총이익을 매출액 값으로 쓰면 버린다`() {
+        assertEquals(mismatch, verdict("매출총이익은 1,100,000원입니다."))
+    }
+
+    @Test
+    fun `M 매출원가를 매출액 값으로 쓰면 버린다`() {
+        assertEquals(mismatch, verdict("매출원가는 1,100,000원입니다."))
+    }
+
+    @Test
+    fun `E 직전 분기 값을 전년 동기 기간어와 함께 쓰면 버린다`() {
+        assertEquals(
+            mismatch,
+            verdict("매출액 증감률은 10.00%(전년 동기 대비)입니다.", facts(revenueYoy = "-5.00")),
+        )
+    }
+
+    @Test
+    fun `기간을 특정할 수 없고 두 기간 값이 다르면 버린다`() {
+        assertEquals(mismatch, verdict("매출액 증감률은 10.00%입니다.", facts(revenueYoy = "-5.00")))
+    }
+
+    @Test
+    fun `H 달러 단위 금액은 버린다`() {
+        assertEquals(mismatch, verdict("매출액은 1,100,000달러입니다."))
+    }
+
+    @Test
+    fun `P 비율에 원 단위를 붙이면 버린다`() {
+        assertEquals(mismatch, verdict("영업이익률은 10.00원입니다."))
+    }
+
+    @Test
+    fun `G 금액 뒤 퍼센트 단위의 연도 숫자는 버린다`() {
+        assertEquals(mismatch, verdict("영업이익은 110,000원이며 2025% 늘었다."))
+    }
+
+    @Test
+    fun `가짜 모델 정상 문장과 방향 일치 문장은 통과한다`() {
+        assertEquals(
+            EarningsInterpretationStatus.GENERATED,
+            verdict("전년 동기 대비 매출액 증감률은 10.00%입니다."),
+        )
+        assertEquals(
+            EarningsInterpretationStatus.GENERATED,
+            verdict("매출액 증감률은 10.00%(직전 분기 대비)입니다."),
+        )
+        assertEquals(
+            EarningsInterpretationStatus.GENERATED,
+            verdict("전년 동기 대비 영업이익 증감률은 37.50%로 늘었습니다."),
+        )
+        assertEquals(
+            EarningsInterpretationStatus.GENERATED,
+            verdict("영업이익은 110,000원입니다."),
+        )
+    }
 }
