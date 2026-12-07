@@ -1,6 +1,8 @@
 package labs.ranikun.finance.financialdata.application
 
+import labs.ranikun.finance.financialdata.domain.DartFiscalQuarter
 import labs.ranikun.finance.financialdata.domain.DartReportPeriod
+import labs.ranikun.finance.financialdata.domain.DartValueScope
 import labs.ranikun.finance.financialdata.domain.FsBasis
 import java.math.BigDecimal
 import java.math.RoundingMode
@@ -15,6 +17,10 @@ data class EarningsFacts(
     val bsnsYear: Int,
     val period: DartReportPeriod,
     val basis: FsBasis,
+    /** 값이 덮는 기간(DART 가이드: 분/반기 IS는 3개월, 사업보고서는 12개월). 기간 표기의 근거다. */
+    val valueScope: DartValueScope,
+    /** 회계 분기(Q1·Q2·Q3). 연간 값이면 null. */
+    val fiscalQuarter: DartFiscalQuarter?,
     val revenueKrw: Long,
     val operatingProfitKrw: Long,
     val operatingMarginPct: BigDecimal?,
@@ -25,8 +31,22 @@ data class EarningsFacts(
     val receiptNo: String?,
     val originalUrl: String?,
 ) {
-    /** 보고서 기간 표기("3분기" 등). 문장 틀이 회계연도와 함께 쓴다. */
-    fun periodLabel(): String = period.periodLabel()
+    /**
+     * 보고서 기간 표기. 사실 값(valueScope·fiscalQuarter)에서 만든다.
+     * 보고서 종류(period)와 사실 값이 모순되면 null이라 해당 문장 틀을 생략한다.
+     */
+    fun periodLabel(): String? {
+        if (valueScope != period.valueScope || fiscalQuarter != period.fiscalQuarter) return null
+        return when (valueScope) {
+            DartValueScope.ANNUAL_12M -> if (fiscalQuarter == null) "사업연도(12개월)" else null
+            DartValueScope.QUARTER_3M -> when (fiscalQuarter) {
+                DartFiscalQuarter.Q1 -> "1분기"
+                DartFiscalQuarter.Q2 -> "2분기(3개월)"
+                DartFiscalQuarter.Q3 -> "3분기(3개월)"
+                null -> null
+            }
+        }
+    }
 }
 
 /**
@@ -47,10 +67,10 @@ enum class EarningsInterpretationStatus {
     /** 모델 호출 실패 또는 응답 없음(null). 문장 없음. */
     UNAVAILABLE,
 
-    /** 고른 문장 틀 중 사실 값이 있는 틀이 하나도 없어 문장을 만들 수 없음. 계약 문서: 숫자·부호·항목·단위 불일치 계열. */
+    /** 고른 문장 틀 중 사실 값이 있는 틀이 하나도 없어 문장을 만들 수 없음. */
     OMITTED_NUMERIC_MISMATCH,
 
-    /** 모델 선택이 허용 목록 밖임(알 수 없는 틀 ID, 중복 ID, 빈 목록). 권유·전망 표현 등 정책 위반 계열. */
+    /** 모델 선택이 허용 목록 밖임(알 수 없는 틀 ID, 중복 ID, 빈 목록). */
     OMITTED_POLICY_VIOLATION,
 }
 
@@ -59,9 +79,10 @@ enum class EarningsInterpretationStatus {
  * 자유 문장이 응답에 들어갈 경로가 없으므로, 틀린 숫자·방향·항목·권유 문장이 구조적으로 나올 수 없다.
  * R1·Delta 반례(V1~V7·N1·S1·A~M)는 모두 모델이 쓴 자유 문장을 전제로 하므로 이 구조에서 성립하지 않는다.
  * 방향어는 증감률의 부호로만 정하며, 값은 절댓값으로 쓴다(방향어가 부호를 대신한다).
+ * 열거 순서가 응답 문장의 출력 순서다(계약 문서 규칙 3).
  */
 enum class EarningsSentenceTemplate(private val builder: (EarningsFacts) -> String?) {
-    REVENUE_AMOUNT({ f -> "${f.bsnsYear}년 ${f.periodLabel()} 기준 매출액은 ${formatKrw(f.revenueKrw)}입니다." }),
+    REVENUE_AMOUNT({ f -> f.periodLabel()?.let { "${f.bsnsYear}년 $it 기준 매출액은 ${formatKrw(f.revenueKrw)}입니다." } }),
     OPERATING_PROFIT_AMOUNT({ f -> "영업이익은 ${formatKrw(f.operatingProfitKrw)}입니다." }),
     OPERATING_MARGIN({ f -> f.operatingMarginPct?.let { "영업이익률은 ${formatPct(it)}입니다." } }),
     REVENUE_QOQ({ f -> f.revenueQoqPct?.let { growthSentence("직전 분기 대비 매출액", it) } }),
@@ -85,16 +106,31 @@ enum class EarningsSentenceTemplate(private val builder: (EarningsFacts) -> Stri
 
 /** 선택된 틀 ID 목록을 검사하고 문장으로 펼친다. 허용 목록 밖이면 버린다(fail-closed). */
 internal object EarningsSentenceComposer {
+    /**
+     * 증감 틀은 같은 기준(QoQ·YoY)의 매출·영업이익 짝으로만 쓴다.
+     * 한쪽만 나가면 어느 항목이 올랐는지 빠진 문장이 되므로, 모델이 한쪽만 골라도 짝을 채운다.
+     */
+    private val GROWTH_PAIRS: List<Set<EarningsSentenceTemplate>> = listOf(
+        setOf(EarningsSentenceTemplate.REVENUE_QOQ, EarningsSentenceTemplate.OPERATING_PROFIT_QOQ),
+        setOf(EarningsSentenceTemplate.REVENUE_YOY, EarningsSentenceTemplate.OPERATING_PROFIT_YOY),
+    )
+
     fun compose(selected: List<String>?, facts: EarningsFacts): EarningsInterpretation {
         if (selected == null) return EarningsInterpretation(EarningsInterpretationStatus.UNAVAILABLE, null)
         if (selected.isEmpty() || selected.toSet().size != selected.size) {
             return EarningsInterpretation(EarningsInterpretationStatus.OMITTED_POLICY_VIOLATION, null)
         }
-        val templates = selected.map { id ->
+        val chosen = selected.map { id ->
             EarningsSentenceTemplate.entries.firstOrNull { it.name == id }
                 ?: return EarningsInterpretation(EarningsInterpretationStatus.OMITTED_POLICY_VIOLATION, null)
+        }.toMutableSet()
+        for (pair in GROWTH_PAIRS) {
+            if (pair.any { it in chosen }) chosen.addAll(pair)
         }
-        val sentences = templates.mapNotNull { it.render(facts) }
+        // 출력 순서는 틀 정의 순서로 고정한다. 모델이 고른 순서는 쓰지 않는다.
+        val sentences = EarningsSentenceTemplate.entries
+            .filter { it in chosen }
+            .mapNotNull { it.render(facts) }
         if (sentences.isEmpty()) {
             return EarningsInterpretation(EarningsInterpretationStatus.OMITTED_NUMERIC_MISMATCH, null)
         }
@@ -107,10 +143,3 @@ internal fun formatPct(value: BigDecimal): String =
     value.setScale(2, RoundingMode.HALF_UP).toPlainString() + "%"
 
 internal fun formatKrw(value: Long): String = String.format(Locale.ROOT, "%,d", value) + "원"
-
-private fun DartReportPeriod.periodLabel(): String = when (this) {
-    DartReportPeriod.Q1 -> "1분기"
-    DartReportPeriod.H1 -> "반기"
-    DartReportPeriod.Q3 -> "3분기"
-    DartReportPeriod.ANNUAL -> "사업연도"
-}
