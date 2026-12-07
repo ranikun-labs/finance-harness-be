@@ -66,25 +66,29 @@ enum class EarningsInterpretationStatus {
     /** 모델 호출 실패 또는 빈 응답. 문장 없음. */
     UNAVAILABLE,
 
-    /** 입력 수치에 없는 숫자가 문장에 있어 버림. */
+    /** 숫자·부호·항목·단위 중 하나라도 사실 필드와 맞지 않아 버림(계약 문서: 숫자·부호·항목·단위 불일치). */
     OMITTED_NUMERIC_MISMATCH,
 
-    /** 매수·매도 권유 등 정책 위반 표현이 있어 버림. */
+    /** 매수·매도 권유, 투자·전망 표현 등 정책 위반 표현이 있어 버림. */
     OMITTED_POLICY_VIOLATION,
 }
 
 /**
- * 해석 문장 검증기(fail-closed). 문장은 "계산 결과를 풀어 쓴 것"만 허용한다.
+ * 해석 문장 검증기(fail-closed). 판단이 애매하면 버린다. 문장은 "계산 결과를 풀어 쓴 것"만 허용한다.
  * - 정책: 투자 권유·전망 표현은 숫자 검사보다 먼저 본다(FinanceAdvicePhrases 공통 어휘).
  * - 숫자 대상: 사실 필드(매출·영업이익·영업이익률·증감률·회계연도·접수번호)에서 만든 정확한 표기만 허용한다.
- *   render() 전체 텍스트는 허용 근거로 쓰지 않는다. 그 안의 "3개월"·"12개월" 같은 라벨 숫자가 통과하는 것을 막는다.
- * - 항목 묶기: 숫자는 바로 앞 항목 문맥(매출액·영업이익·영업이익률·증감률, 직전 분기/전년 동기)의 값과만 맞아야 한다.
- *   그래서 "영업이익은 1,100,000원"처럼 매출 값을 영업이익 자리에 쓰면 버린다.
- * - 부호: 표기 그대로 비교하므로 "-5.00%"를 "5.00%"로 바꾸면 불일치다. 증가·감소 방향어가 부호와 모순되면 버린다.
+ *   render() 전체 텍스트는 허용 근거로 쓰지 않는다.
+ * - 항목: 항목명은 단어 경계와 조사까지 본다. 숫자 앞 구간에 사실 필드에 없는 재무 항목(매출총이익·매출원가 등)이 있으면 버린다.
+ * - 기간: 숫자 앞·뒤 문맥의 기간어(직전 분기 / 전년 동기)를 대조한다. 기간을 특정할 수 없으면 두 기간 값이 같을 때만 허용한다.
+ * - 단위: 금액은 "원", 비율·증감률은 "%", 회계연도는 "년"일 때만 허용한다. 접수번호는 뒤에 단위가 없을 때만 허용한다.
+ * - 부호: 표기 그대로 비교한다. "-5.00%"를 "5.00%"로 바꾸면 버린다.
+ * - 방향: 증가·감소 계열 표현이 있는 문장은 같은 문장에 증감률 숫자가 있고 부호가 맞을 때만 통과한다.
+ *   증감률 숫자가 없거나 금액만 있는 문장의 방향 표현은 버린다.
  * - 표기 방어: ASCII가 아닌 숫자(전각 등), 유니코드 마이너스·△·▲, 한글 수사 금액("백만원")은 검사 전에 거부한다.
  *
- * 숨은 한계: 문장 분해는 규칙 기반이라 문장 구조를 완전히 이해하지 못한다. 항목 문맥이 없는 숫자는 거부로 막지만,
- * 한 문장에 상반된 방향어가 섞이면 보수적으로 버린다. 완전한 보장은 자리표시자 방식(모델은 문장 틀만, 숫자는 코드가 채움)에서만 가능하다(2단계 검토).
+ * 숨은 한계: 규칙 기반 문장 분해는 문장 구조를 완전히 이해하지 못한다. 한 문장에 상반된 방향 표현이 섞이거나
+ * 기간·항목 문맥이 모호하면 보수적으로 버린다. 어휘 목록 방식은 목록에 없는 표현을 놓칠 수 있다.
+ * 근본 보장은 자리표시자 방식(모델은 문장 틀만, 숫자·항목·단위는 코드가 채움)에서만 가능하다(2단계 진입 조건).
  */
 object EarningsInterpretationGuard {
     private val POLICY_PATTERN = Regex(
@@ -95,10 +99,23 @@ object EarningsInterpretationGuard {
     private val SENTENCE_BOUNDARY = Regex("(?<=[.!?。])(?!\\d)|\\n")
     private val NON_ASCII_SIGN = Regex("[\\u2212\\uFF0D\\uFF0B\\u2010-\\u2015\\u25B2\\u25B3]")
     private val KOREAN_NUMERAL_AMOUNT = Regex("[일이삼사오육칠팔구십백천만억조]+\\s*(?:원|%|퍼센트)")
-    private val SUBJECT = Regex("영업이익률|영업이익|매출액|매출")
+
+    private const val ITEM_END = "(?=[은는이가을를의과와도,\\s(]|\\z)"
+    private val SUBJECT = Regex("영업이익률|영업이익$ITEM_END|매출액$ITEM_END|매출$ITEM_END")
+
+    /** 사실 필드에 없는 재무 항목. 항목 토큰을 걷어낸 뒤에도 남으면 버린다. */
+    private val UNKNOWN_ITEM = Regex("이익|원가|채권|비용|자산|부채|자본|현금|잉여금|수익|손실|매출")
     private val PERIOD = Regex("직전 분기|전년 동기")
-    private val UP_WORD = Regex("증가|상승|늘어|확대")
-    private val DOWN_WORD = Regex("감소|하락|줄어|축소")
+
+    private val UP_WORDS = setOf("증가", "상승", "늘", "급증", "확대", "성장", "개선", "반등")
+    private val DOWN_WORDS = setOf("역성장", "감소", "하락", "줄", "급감", "축소", "악화", "둔화", "후퇴", "뒷걸음")
+    private val DIRECTION = Regex((UP_WORDS + DOWN_WORDS).sortedByDescending { it.length }.joinToString("|"))
+
+    private enum class Kind { AMOUNT, RATE, YEAR, RECEIPT }
+
+    private enum class Sign { POSITIVE, ZERO, NEGATIVE }
+
+    private class Binding(val allowed: Map<String, Kind>, val growth: Boolean)
 
     fun verdict(text: String?, facts: EarningsFacts): EarningsInterpretationStatus {
         if (text.isNullOrBlank()) return EarningsInterpretationStatus.UNAVAILABLE
@@ -117,52 +134,82 @@ object EarningsInterpretationGuard {
     }
 
     private fun sentenceBoundToFacts(sentence: String, facts: EarningsFacts): Boolean {
-        val upWord = UP_WORD.containsMatchIn(sentence)
-        val downWord = DOWN_WORD.containsMatchIn(sentence)
+        val growthSigns = mutableListOf<Sign>()
         var segmentStart = 0
         for (match in NUMBER_TOKEN.findAll(sentence)) {
-            val segment = sentence.substring(segmentStart, match.range.first)
-            val prefix = sentence.substring(0, match.range.first)
-            segmentStart = match.range.last + 1
+            val start = match.range.first
+            val end = match.range.last + 1
+            val segment = sentence.substring(segmentStart, start)
+            segmentStart = end
+            if (UNKNOWN_ITEM.containsMatchIn(segment.replace(SUBJECT, " "))) return false
+            val prefix = sentence.substring(0, start)
+            val rest = sentence.substring(end)
+            val nextNumber = NUMBER_TOKEN.find(rest)?.range?.first ?: rest.length
+            val comma = rest.indexOf(',').let { if (it < 0) rest.length else it }
+            val suffix = rest.substring(0, minOf(nextNumber, comma))
+            val binding = bind(segment, prefix, suffix, facts) ?: return false
             val literal = (if (match.groupValues[1] == "-") "-" else "") +
                 match.groupValues[2].replace(",", "") + match.groupValues[3]
-            val binding = bind(segment, prefix, facts)
-            if (literal !in binding.allowed) return false
-            if (binding.bound && literal.startsWith("-") && upWord) return false
-            if (binding.growth && !literal.startsWith("-") && literal.any { it in '1'..'9' } && downWord) return false
+            val kind = binding.allowed[literal] ?: return false
+            if (!unitMatches(kind, rest)) return false
+            if (binding.growth) growthSigns += signOf(literal)
         }
-        return true
+        return directionMatches(sentence, growthSigns)
     }
 
-    private class Binding(val allowed: Set<String>, val bound: Boolean, val growth: Boolean)
-
-    /** 숫자 앞 구간(segment)의 항목 문맥으로 허용 표기를 정한다. 문맥이 없으면 회계연도·접수번호만 허용한다. */
-    private fun bind(segment: String, prefix: String, facts: EarningsFacts): Binding {
+    /** 숫자 앞 구간(segment)과 앞·뒤 기간어로 허용 표기를 정한다. 모순되거나 문맥이 없으면 null(버림). */
+    private fun bind(segment: String, prefix: String, suffix: String, facts: EarningsFacts): Binding? {
         if (segment.contains("영업이익률")) {
-            return Binding(setOfNotNull(facts.operatingMarginPct?.let(::pctLiteral)), bound = true, growth = false)
+            val margin = facts.operatingMarginPct?.let(::pctLiteral)
+            return Binding(margin?.let { mapOf(it to Kind.RATE) } ?: emptyMap(), growth = false)
         }
         val subject = SUBJECT.findAll(segment).lastOrNull()?.value
-        val revenue = subject?.startsWith("매출") == true
         if (segment.contains("증감률")) {
-            if (subject == null) return Binding(emptySet(), bound = true, growth = true)
-            val period = PERIOD.findAll(prefix).lastOrNull()?.value
-            val qoq = if (period != "전년 동기") {
-                if (revenue) facts.revenueQoqPct else facts.operatingProfitQoqPct
-            } else {
-                null
+            if (subject == null) return null
+            val revenue = subject.startsWith("매출")
+            val prefixPeriod = PERIOD.findAll(prefix).lastOrNull()?.value
+            val suffixPeriod = PERIOD.find(suffix)?.value
+            if (prefixPeriod != null && suffixPeriod != null && prefixPeriod != suffixPeriod) return null
+            val period = prefixPeriod ?: suffixPeriod
+            val qoq = (if (revenue) facts.revenueQoqPct else facts.operatingProfitQoqPct)?.let(::pctLiteral)
+            val yoy = (if (revenue) facts.revenueYoyPct else facts.operatingProfitYoyPct)?.let(::pctLiteral)
+            val allowed: Set<String> = when (period) {
+                "직전 분기" -> setOfNotNull(qoq)
+                "전년 동기" -> setOfNotNull(yoy)
+                else -> if (qoq != null && qoq == yoy) setOf(qoq) else emptySet()
             }
-            val yoy = if (period != "직전 분기") {
-                if (revenue) facts.revenueYoyPct else facts.operatingProfitYoyPct
-            } else {
-                null
-            }
-            return Binding(listOfNotNull(qoq, yoy).map(::pctLiteral).toSet(), bound = true, growth = true)
+            return Binding(allowed.associateWith { Kind.RATE }, growth = true)
         }
         if (subject != null) {
-            val amount = if (revenue) facts.revenueKrw.toString() else facts.operatingProfitKrw.toString()
-            return Binding(setOf(amount), bound = true, growth = false)
+            val amount = if (subject.startsWith("매출")) facts.revenueKrw else facts.operatingProfitKrw
+            return Binding(mapOf(amount.toString() to Kind.AMOUNT), growth = false)
         }
-        return Binding(setOfNotNull(facts.bsnsYear.toString(), facts.receiptNo), bound = false, growth = false)
+        val generic = mutableMapOf(facts.bsnsYear.toString() to Kind.YEAR)
+        facts.receiptNo?.let { generic[it] = Kind.RECEIPT }
+        return Binding(generic, growth = false)
+    }
+
+    private fun unitMatches(kind: Kind, rest: String): Boolean = when (kind) {
+        Kind.AMOUNT -> rest.startsWith("원")
+        Kind.RATE -> rest.startsWith("%")
+        Kind.YEAR -> rest.startsWith("년")
+        Kind.RECEIPT -> rest.isEmpty() || rest[0] in " ),.;:\n"
+    }
+
+    private fun directionMatches(sentence: String, growthSigns: List<Sign>): Boolean {
+        val words = DIRECTION.findAll(sentence).map { it.value }.toList()
+        if (words.isEmpty()) return true
+        val up = words.any { it in UP_WORDS }
+        val down = words.any { it in DOWN_WORDS }
+        if (up && down) return false
+        if (growthSigns.isEmpty()) return false
+        return if (up) growthSigns.all { it == Sign.POSITIVE } else growthSigns.all { it == Sign.NEGATIVE }
+    }
+
+    private fun signOf(literal: String): Sign = when {
+        literal.startsWith("-") -> Sign.NEGATIVE
+        literal.any { it in '1'..'9' } -> Sign.POSITIVE
+        else -> Sign.ZERO
     }
 
     private fun pctLiteral(value: BigDecimal): String = formatPct(value).removeSuffix("%")
