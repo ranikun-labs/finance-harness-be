@@ -90,7 +90,7 @@ data class DartEarningsErrorResponse(val code: String, val message: String)
  * 인증: 현재 사용자(CurrentUserPort)가 있어야 한다. 익명 요청은 거부된다.
  */
 @RestController
-@Profile("!prod & !production & (local | test)")
+@Profile("!prod & !production & (local | test | dev)")
 @RequestMapping("/finance/dart-earnings")
 class DartEarningsController(
     private val service: DartEarningsQueryService,

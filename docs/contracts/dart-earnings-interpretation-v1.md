@@ -12,8 +12,10 @@
 
 `POST /finance/dart-earnings/analysis`
 
-- 적용 프로필: `local`, `test` (운영 프로필 `prod`·`production`에는 등록하지 않는다).
-- 인증: `local`·`test` 프로필의 현재 사용자는 고정 개발 사용자다(`CurrentUserPort` = `LocalDevCurrentUserAdapter`, `finance.auth.mode=local`, `finance.auth.local.identity-user-id`). 이 프로필에서는 익명 요청 거부가 적용되지 않는다. 익명 거부는 운영 인증 경로(trusted-context)의 성질이며, 이 엔드포인트는 운영 프로필에 없으므로 그 경로를 타지 않는다.
+- 적용 프로필: `local`, `test`, `dev` (운영 프로필 `prod`·`production`에는 등록하지 않는다. `prod`와 함께 켜져도 등록하지 않는다).
+- 인증:
+  - `local`·`test` 프로필의 현재 사용자는 고정 개발 사용자다(`CurrentUserPort` = `LocalDevCurrentUserAdapter`, `finance.auth.mode=local`, `finance.auth.local.identity-user-id`). 이 프로필에서는 익명 요청 거부가 적용되지 않는다.
+  - `dev` 프로필의 현재 사용자는 신뢰 컨텍스트(Gateway envelope)가 준 사용자다(`TrustedContextCurrentUserAdapter`, `finance.auth.mode=trusted-context`). envelope이 없거나 검증에 실패하면 필터가 403 `untrusted_finance_context`로 거부하고 컨트롤러에 도달하지 않는다. 경로 허용 범위는 `docs/contracts/finance-trusted-context-v1.md`를 따른다.
 - 외부 호출: DART OpenAPI는 `FINANCE_DART_API_KEY`가 설정된 경우에만 호출한다. 해석은 가짜 모델만 사용한다(외부 AI 호출 없음).
 
 ## 요청
@@ -175,4 +177,5 @@
 - 실제 AI 호출: 가짜 모델만 연결했다. 키·비용 한도 준비 후 2단계에서 `EarningsInterpretationPort` 구현만 교체한다.
 - 종목코드→고유번호 매핑: 적재 로직이 아직 없어 실제 실행 시 `UNKNOWN_COMPANY`가 나온다(RPL-298 후속).
 - 운영 프로필: 등록하지 않는다. 운영 노출은 별도 Owner 결정이다.
-- 신뢰 컨텍스트(trusted-context) 경로 허용: 이 엔드포인트는 local/test 프로필에서만 존재한다. 게이트웨이 경로 허용 범위를 넓히는 것은 보안 경계 변경이므로 별도 결정이 필요하다.
+- 신뢰 컨텍스트(trusted-context) 경로 허용: `dev` 프로필에서만 `POST /finance/dart-earnings/analysis` 하나를 허용한다(정확한 경로·메서드 일치, 접두사·와일드카드 없음). 운영 프로필 노출과 키 주입은 별도 Owner 결정이다. 이 경로는 보안 경계 변경이므로 Draft PR 병합 전 Owner 확인을 받는다.
+- 키 주입: `dev`에서 `FINANCE_DART_API_KEY`는 환경변수로만 받는다. 기본값은 빈 값이며, 비어 있으면 기동은 성공하고 `DATA_SOURCE_NOT_CONFIGURED`로 응답한다.

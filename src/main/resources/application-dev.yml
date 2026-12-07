@@ -10,3 +10,6 @@ finance:
     mode: trusted-context
     trusted-context:
       service-secret: ${FINANCE_TRUSTED_CONTEXT_SERVICE_SECRET:}
+  # DART 키는 환경변수로만 주입한다. 비어 있으면 DATA_SOURCE_NOT_CONFIGURED로 응답하고 기동은 실패하지 않는다. 값은 로그·응답에 쓰지 않는다.
+  dart:
+    api-key: ${FINANCE_DART_API_KEY:}
