@@ -5,8 +5,9 @@ import jakarta.validation.constraints.Max
 import jakarta.validation.constraints.Min
 import jakarta.validation.constraints.NotNull
 import jakarta.validation.constraints.Pattern
+import labs.ranikun.finance.financialdata.application.DartEarningsQueryGuard
 import labs.ranikun.finance.financialdata.application.DartEarningsQueryResult
-import labs.ranikun.finance.financialdata.application.DartEarningsQueryService
+import labs.ranikun.finance.financialdata.application.DartEarningsRateLimitExceeded
 import labs.ranikun.finance.financialdata.application.EarningsQueryStatus
 import labs.ranikun.finance.financialdata.domain.DartEarningsAnalysis
 import labs.ranikun.finance.financialdata.domain.DartPeriodFigures
@@ -14,6 +15,7 @@ import labs.ranikun.finance.financialdata.domain.DartReportPeriod
 import labs.ranikun.finance.financialdata.domain.FsBasis
 import labs.ranikun.finance.identity.application.CurrentUserPort
 import org.springframework.context.annotation.Profile
+import org.springframework.http.HttpHeaders
 import org.springframework.http.HttpStatus
 import org.springframework.http.ResponseEntity
 import org.springframework.web.bind.MethodArgumentNotValidException
@@ -93,13 +95,13 @@ data class DartEarningsErrorResponse(val code: String, val message: String)
 @Profile("!prod & !production & (local | test | dev)")
 @RequestMapping("/finance/dart-earnings")
 class DartEarningsController(
-    private val service: DartEarningsQueryService,
+    private val guard: DartEarningsQueryGuard,
     private val currentUser: CurrentUserPort,
 ) {
     @PostMapping("/analysis")
     fun analyze(@Valid @RequestBody request: DartEarningsAnalysisRequest): ResponseEntity<DartEarningsAnalysisResponse> {
-        currentUser.currentUserId()
-        val result = service.query(request.stockCode, request.bsnsYear, request.period, request.basis)
+        val userId = currentUser.currentUserId()
+        val result = guard.query(userId.value, request.stockCode, request.bsnsYear, request.period, request.basis)
         return ResponseEntity.ok(result.toResponse(request))
     }
 
@@ -107,6 +109,13 @@ class DartEarningsController(
     fun invalidRequest(): ResponseEntity<DartEarningsErrorResponse> = ResponseEntity
         .status(HttpStatus.BAD_REQUEST)
         .body(DartEarningsErrorResponse(code = "INVALID_REQUEST", message = "요청 형식이 올바르지 않습니다."))
+
+    /** 사용자별 DART 호출 제한 초과(RPL-331). DART를 호출하지 않은 상태다. */
+    @ExceptionHandler(DartEarningsRateLimitExceeded::class)
+    fun rateLimited(e: DartEarningsRateLimitExceeded): ResponseEntity<DartEarningsErrorResponse> = ResponseEntity
+        .status(HttpStatus.TOO_MANY_REQUESTS)
+        .header(HttpHeaders.RETRY_AFTER, e.retryAfterSeconds.toString())
+        .body(DartEarningsErrorResponse(code = "RATE_LIMITED", message = "DART 조회 호출 한도를 넘었습니다. 잠시 후 다시 시도하세요."))
 
     private fun DartEarningsQueryResult.toResponse(request: DartEarningsAnalysisRequest): DartEarningsAnalysisResponse {
         return DartEarningsAnalysisResponse(
