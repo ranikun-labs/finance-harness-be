@@ -29,6 +29,7 @@ sealed interface DartQuestionParseResult {
     /** 요청 4개(종목코드·회계연도·기간·구분)로 확정. 이후 흐름은 기존 조회와 같다. */
     data class Resolved(
         val stockCode: String,
+        val corpName: String,
         val bsnsYear: Int,
         val period: DartReportPeriod,
         val basis: FsBasis,
@@ -52,7 +53,8 @@ sealed interface DartQuestionParseResult {
  * 규칙 요약
  * - 회사: 사전의 회사명(정규화 일치, 법인 표기 제거, 끝 조사 의·은·는 등 한 글자 허용) 또는 6자리 종목코드.
  *   후보가 둘 이상이면 모호로 본다. 사전에 없는 6자리 코드가 있으면 추측하지 않고 NO_COMPANY다.
- * - 연도: 2024년, 24년, 작년·올해(Asia/Seoul 기준). 둘 이상이면 모호.
+ *   회사명 바로 뒤 토큰이 비회사 어휘(연도·분기·지표어·조사)가 아니면 NO_COMPANY다(계약 3.0절).
+ * - 연도: 2024년, 24년, 작년·올해(Asia/Seoul 기준). 둘 이상이면 모호. 2015년부터 기준 연도까지만 허용한다.
  * - 기간: 1·3분기, Q1·1Q·Q3, 2분기(=Q2, 3개월 값, DART 반기보고서 H1), 연간·사업보고서(ANNUAL).
  *   4분기 단독 값은 지원하지 않는다. 상반기는 누적 여부가 계약에 정해지지 않아 해석하지 않는다.
  * - 연결/별도: "별도"가 있으면 별도, 없으면 연결(계약 기본값). 둘 다 있으면 모호.
@@ -71,7 +73,11 @@ class DartQuestionParser(
             return unresolved(DartQuestionUnresolvedReason.NO_COMPANY)
         }
         if (company.stockCodes.size > 1) return unresolved(DartQuestionUnresolvedReason.AMBIGUOUS_COMPANY)
+        // 회사명 뒤에 모르는 말이 붙으면 더 긴 다른 회사명일 수 있다(예: 카카오 모빌리티). 후보가 있다고 안내하지 않는다.
+        if (company.unsafeNameTail) return unresolved(DartQuestionUnresolvedReason.NO_COMPANY)
         val stockCode = company.stockCodes.single()
+        val corpName = catalog.findByStockCode(stockCode)?.corpName
+            ?: return unresolved(DartQuestionUnresolvedReason.NO_COMPANY)
 
         val year = when (val step = resolveYear(text)) {
             is Step.Ok -> step.value
@@ -85,12 +91,13 @@ class DartQuestionParser(
             is Step.Ok -> step.value
             is Step.Fail -> return unresolved(step.reason)
         }
-        return DartQuestionParseResult.Resolved(stockCode, year, period, basis)
+        return DartQuestionParseResult.Resolved(stockCode, corpName, year, period, basis)
     }
 
     private fun unresolved(reason: DartQuestionUnresolvedReason) = DartQuestionParseResult.Unresolved(reason)
 
-    private data class CompanyMatch(val stockCodes: Set<String>, val unknownCode: Boolean)
+    /** unsafeNameTail: 이름으로 걸린 구간 바로 뒤 토큰이 비회사 어휘가 아닌 경우가 있었다. 종목코드 직접 입력에는 없다. */
+    private data class CompanyMatch(val stockCodes: Set<String>, val unknownCode: Boolean, val unsafeNameTail: Boolean)
 
     private fun findStockCodes(text: String): CompanyMatch {
         val codes = linkedSetOf<String>()
@@ -99,17 +106,26 @@ class DartQuestionParser(
             if (catalog.findByStockCode(m.value) != null) codes += m.value else unknown = true
         }
         val tokens = text.split(SEPARATOR).filter { it.isNotEmpty() }
+        var unsafeTail = false
         for (start in tokens.indices) {
             for (span in 1..MAX_NAME_TOKENS) {
                 if (start + span > tokens.size) break
                 val head = tokens.subList(start, start + span - 1).joinToString("")
+                val next = start + span
                 for (last in variantsOf(tokens[start + span - 1])) {
-                    catalog.findByName(head + last).forEach { codes += it.stockCode }
+                    val hits = catalog.findByName(head + last)
+                    if (hits.isEmpty()) continue
+                    hits.forEach { codes += it.stockCode }
+                    if (next < tokens.size && !isNonCompanyWord(tokens[next])) unsafeTail = true
                 }
             }
         }
-        return CompanyMatch(codes, unknown)
+        return CompanyMatch(codes, unknown, unsafeTail)
     }
+
+    private fun isNonCompanyWord(token: String): Boolean =
+        token.first().isDigit() || NON_COMPANY_QUARTER.matches(token) ||
+            token in NON_COMPANY_WORDS
 
     /** 끝 조사 한 글자를 떼어 본 변형. 떼고 남은 말이 사전 이름과 맞을 때만 쓰인다. */
     private fun variantsOf(token: String): List<String> {
@@ -133,8 +149,8 @@ class DartQuestionParser(
             years.isEmpty() -> Step.Fail(DartQuestionUnresolvedReason.NO_YEAR)
             years.size > 1 -> Step.Fail(DartQuestionUnresolvedReason.AMBIGUOUS_YEAR)
             else -> years.single().let {
-                // 2015~2100은 Controller 요청 검증과 같은 범위다.
-                if (it in MIN_BSNS_YEAR..MAX_BSNS_YEAR) Step.Ok(it)
+                // 상한은 기준 연도다. 미래 연도(예: 30년→2030)는 보고서가 없으므로 거부한다.
+                if (it in MIN_BSNS_YEAR..today) Step.Ok(it)
                 else Step.Fail(DartQuestionUnresolvedReason.UNSUPPORTED_YEAR)
             }
         }
@@ -182,8 +198,16 @@ class DartQuestionParser(
         const val MAX_QUESTION_LENGTH = 200
         const val MAX_NAME_TOKENS = 4
         const val MIN_BSNS_YEAR = 2015
-        const val MAX_BSNS_YEAR = 2100
         const val PARTICLES = "의은는이가을를과와"
+
+        /** 회사명 뒤에 와도 회사명의 일부가 아닌 말(계약 3.0절). 숫자로 시작하는 토큰은 따로 본다. */
+        val NON_COMPANY_WORDS = setOf(
+            "연간", "사업보고서", "분기", "분기보고서", "반기", "상반기", "하반기", "연결", "별도",
+            "실적", "매출", "매출액", "영업이익", "당기순이익", "순이익", "영업손익",
+            "작년", "재작년", "올해", "금년", "연도", "년도",
+            "의", "은", "는", "이", "가", "을", "를", "과", "와", "에", "도", "로", "에서",
+        )
+        val NON_COMPANY_QUARTER = Regex("(?i)q[1-4]|[1-4]q")
 
         val LEGAL_FORM = Regex("\\(주\\)|주식회사")
         val SEPARATOR = Regex("[\\s,.?!·/()\\[\\]{}\"'“”‘’:;~]+")

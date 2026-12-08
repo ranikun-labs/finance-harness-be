@@ -22,7 +22,7 @@ class DartCorpCodeCatalogTests {
     fun `fixture를 파싱하면 종목코드 매핑과 이름 검색이 된다`() {
         val catalog = DartCorpCodeCatalog.parse(fixtureText())
 
-        assertEquals(5, catalog.size)
+        assertEquals(7, catalog.size)
         assertEquals("99000001", catalog.companyCodeMap().corpCodeFor("900001"))
         assertEquals("900002", catalog.findByName("(주)가나다전자홀딩스").single().stockCode)
         assertEquals("900001", catalog.findByName("가 나 다 전자").single().stockCode)

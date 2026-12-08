@@ -46,6 +46,12 @@ class DartQuestionParserTests {
         assertEquals(expected, Resolved(actual.stockCode, actual.bsnsYear, actual.period, actual.basis), question)
     }
 
+    private fun assertCorpName(question: String, expectedName: String) {
+        val actual = parser.parse(question)
+        assertTrue(actual is DartQuestionParseResult.Resolved, "해석돼야 함: $question -> $actual")
+        assertEquals(expectedName, (actual as DartQuestionParseResult.Resolved).corpName, question)
+    }
+
     private fun assertUnresolved(question: String, reason: DartQuestionUnresolvedReason) {
         val actual = parser.parse(question)
         assertEquals(
@@ -96,11 +102,50 @@ class DartQuestionParserTests {
     }
 
     @Test
+    fun `회사명 뒤에 비회사 말이 붙으면 모회사로 확정하지 않는다`() {
+        // 사전에 없는 자회사명("가나다전자 바이오")을 모회사("가나다전자")로 읽으면 안 된다.
+        assertUnresolved("가나다전자 바이오 2024년 1분기", DartQuestionUnresolvedReason.NO_COMPANY)
+        assertUnresolved("가나다 전자 바이오 2024년 1분기", DartQuestionUnresolvedReason.NO_COMPANY)
+        // 붙여 쓴 이름은 사전에 없으므로 그대로 NO_COMPANY다.
+        assertUnresolved("가나다전자바이오 2024년 1분기", DartQuestionUnresolvedReason.NO_COMPANY)
+        // 비회사 어휘(지표어·연결·조사)가 뒤에 오면 회사명을 확정한다.
+        assertResolved("가나다전자 실적 2024년 1분기", resolved("900001", 2024, DartReportPeriod.Q1))
+        assertResolved("가나다전자 연결 2024년 1분기", resolved("900001", 2024, DartReportPeriod.Q1))
+        assertResolved("가나다전자 의 2024년 1분기", resolved("900001", 2024, DartReportPeriod.Q1))
+        assertResolved("가나다전자 2024년 1분기 실적은?", resolved("900001", 2024, DartReportPeriod.Q1))
+    }
+
+    @Test
+    fun `띄어 쓴 이름이 사전에 둘 이상이면 모호로 남는다`() {
+        // "LG 전자"와 "LG전자"는 정규화하면 같은 이름이라 모호가 맞다. 회귀 방지.
+        assertUnresolved("LG 전자 2024년 1분기", DartQuestionUnresolvedReason.AMBIGUOUS_COMPANY)
+        assertUnresolved("LG전자 2024년 1분기", DartQuestionUnresolvedReason.AMBIGUOUS_COMPANY)
+    }
+
+    @Test
+    fun `해석된 회사명을 결과에 담는다`() {
+        assertCorpName("가나다전자 2024년 1분기", "가나다전자")
+        assertCorpName("가나다 전자 2024년 1분기", "가나다전자")
+        assertCorpName("주식회사 가나다전자홀딩스 2024년 1분기", "㈜가나다전자홀딩스")
+    }
+
+    @Test
     fun `연도 해석 실패와 모호 처리`() {
         assertUnresolved("가나다전자 1분기", DartQuestionUnresolvedReason.NO_YEAR)
         assertUnresolved("가나다전자 2024년 1분기 작년", DartQuestionUnresolvedReason.AMBIGUOUS_YEAR)
         assertUnresolved("가나다전자 작년 대비 올해 1분기", DartQuestionUnresolvedReason.AMBIGUOUS_YEAR)
         assertUnresolved("가나다전자 2014년 1분기", DartQuestionUnresolvedReason.UNSUPPORTED_YEAR)
+    }
+
+    @Test
+    fun `두 자리 연도와 기준 연도 상한은 기준 시각 2026으로 막는다`() {
+        // 30년은 2030, 99년은 2099로 읽혀 미래 연도가 되므로 거부한다(계약 3.0절).
+        assertUnresolved("가나다전자 30년 1분기", DartQuestionUnresolvedReason.UNSUPPORTED_YEAR)
+        assertUnresolved("가나다전자 99년 1분기", DartQuestionUnresolvedReason.UNSUPPORTED_YEAR)
+        assertUnresolved("가나다전자 2027년 1분기", DartQuestionUnresolvedReason.UNSUPPORTED_YEAR)
+        // 경계: 기준 연도(2026)는 허용하고, 두 자리 26년도 같은 연도다.
+        assertResolved("가나다전자 2026년 1분기", resolved("900001", 2026, DartReportPeriod.Q1))
+        assertResolved("가나다전자 26년 1분기", resolved("900001", 2026, DartReportPeriod.Q1))
     }
 
     @Test
