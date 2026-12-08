@@ -94,6 +94,31 @@ data class DartPeriodFigures(
     val notes: List<String>,
 )
 
+/**
+ * 비교 조회(직전 분기·전년 동기) 상태. 계약 v2 8.1절. 값이 null인 이유를 기계가 구분하게 한다.
+ * `priorYear == null`만으로는 "해당 없음"과 "조회 못 함"을 구분할 수 없어서 이 상태를 따로 낸다.
+ */
+enum class DartComparisonStatus {
+    /** 조회에 성공했고(OK·PARTIAL) 증감률을 계산했다. */
+    COMPUTED,
+    /** 비교 대상이 없다. 직전 분기는 Q1·ANNUAL에서 해당한다. */
+    NOT_APPLICABLE,
+    /** 조회했지만 사용할 수 없는 상태였다. 세부 원인은 해당 기간의 status에 있다. */
+    FAILED,
+    /** 앞 조회가 DART 한도 초과여서 이 비교를 조회하지 않았다. */
+    SKIPPED_LIMIT_EXCEEDED,
+    /**
+     * 계약 6절 조회 마감 때문에 조회하지 않았다.
+     * 시간 예산 구현은 아직 없으므로 현재 어떤 경로에서도 발생하지 않는다(DartEarningsToolTests에서 값 정의만 검증).
+     */
+    SKIPPED_TIME_BUDGET,
+}
+
+data class DartComparisonStatuses(
+    val previousQuarter: DartComparisonStatus,
+    val priorYear: DartComparisonStatus,
+)
+
 data class DartEarningsAnalysis(
     val status: DartToolStatus,
     val corpCode: String?,
@@ -103,6 +128,8 @@ data class DartEarningsAnalysis(
     val current: DartPeriodFigures,
     val previousQuarter: DartPeriodFigures?,
     val priorYear: DartPeriodFigures?,
+    /** 현재 기간을 못 받으면 비교를 시도하지 않으므로 null(계약 8.1 확정). */
+    val comparisons: DartComparisonStatuses?,
     val operatingMarginPct: BigDecimal?,
     val revenueQoqPct: BigDecimal?,
     val operatingProfitQoqPct: BigDecimal?,
