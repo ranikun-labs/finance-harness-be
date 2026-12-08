@@ -1,5 +1,7 @@
 package labs.ranikun.finance.financialdata.application
 
+import labs.ranikun.finance.financialdata.domain.DartComparisonStatus
+import labs.ranikun.finance.financialdata.domain.DartComparisonStatuses
 import labs.ranikun.finance.financialdata.domain.DartEarningsAnalysis
 import labs.ranikun.finance.financialdata.domain.DartEarningsRequest
 import labs.ranikun.finance.financialdata.domain.DartPeriodFigures
@@ -75,7 +77,8 @@ class DartEarningsTool(
         val current = fetchPeriod(request.corpCode, request.bsnsYear, request.period, request.basis)
         val notes = mutableListOf<String>()
         if (!current.status.isUsable()) {
-            return assemble(request.corpCode, current, null, null, notes)
+            // 현재 기간을 못 받으면 비교를 시도하지 않는다. 비교 상태는 null(계약 8.1).
+            return assemble(request.corpCode, current, null, null, notes, comparisons = null)
         }
 
         val previousSpec = previousQuarterOf(request.period, request.bsnsYear)
@@ -104,12 +107,26 @@ class DartEarningsTool(
 
         val usablePrevious = previous?.takeIf { it.status.isUsable() }
         val usablePrior = prior?.takeIf { it.status.isUsable() }
+        // 값이 null인 이유를 구분한다: 해당 없음 / 조회 실패 / 앞 조회 한도 초과로 건너뜀.
+        val comparisons = DartComparisonStatuses(
+            previousQuarter = when {
+                previousSpec == null -> DartComparisonStatus.NOT_APPLICABLE
+                usablePrevious != null -> DartComparisonStatus.COMPUTED
+                else -> DartComparisonStatus.FAILED
+            },
+            priorYear = when {
+                previousLimited -> DartComparisonStatus.SKIPPED_LIMIT_EXCEEDED
+                usablePrior != null -> DartComparisonStatus.COMPUTED
+                else -> DartComparisonStatus.FAILED
+            },
+        )
         return assemble(
             request.corpCode,
             current,
             previous,
             prior,
             notes,
+            comparisons = comparisons,
             revenueQoq = usablePrevious?.let { changePct(current.revenueKrw, it.revenueKrw) },
             opQoq = usablePrevious?.let { changePct(current.operatingProfitKrw, it.operatingProfitKrw) },
             revenueYoy = usablePrior?.let { changePct(current.revenueKrw, it.revenueKrw) },
@@ -222,6 +239,7 @@ class DartEarningsTool(
         previous: DartPeriodFigures?,
         prior: DartPeriodFigures?,
         notes: MutableList<String>,
+        comparisons: DartComparisonStatuses?,
         revenueQoq: BigDecimal? = null,
         opQoq: BigDecimal? = null,
         revenueYoy: BigDecimal? = null,
@@ -247,6 +265,7 @@ class DartEarningsTool(
             current = current,
             previousQuarter = previous,
             priorYear = prior,
+            comparisons = comparisons,
             operatingMarginPct = margin,
             revenueQoqPct = revenueQoq,
             operatingProfitQoqPct = opQoq,
@@ -266,7 +285,7 @@ class DartEarningsTool(
         note: String,
     ): DartEarningsAnalysis {
         val current = emptyFigures(status, year, period, basis).copy(notes = listOf(note))
-        return assemble(corpCode.orEmpty(), current, null, null, mutableListOf())
+        return assemble(corpCode.orEmpty(), current, null, null, mutableListOf(), comparisons = null)
     }
 
     private companion object {

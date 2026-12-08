@@ -70,6 +70,12 @@ data class InterpretationResponse(
     val text: String?,
 )
 
+/** 비교 조회 상태(계약 v2 8.1). 값은 DartComparisonStatus 이름이다. 현재 기간 실패 또는 데이터 소스 미설정이면 응답 전체가 null이다. */
+data class DartComparisonStatusesResponse(
+    val previousQuarter: String,
+    val priorYear: String,
+)
+
 data class DartEarningsAnalysisResponse(
     val status: EarningsQueryStatus,
     val disclaimer: String,
@@ -79,6 +85,7 @@ data class DartEarningsAnalysisResponse(
     val current: DartPeriodFiguresResponse?,
     val previousQuarter: DartPeriodFiguresResponse?,
     val priorYear: DartPeriodFiguresResponse?,
+    val comparisons: DartComparisonStatusesResponse?,
     val metrics: DartMetricsResponse?,
     val notes: List<String>,
     val retrievedAtKst: String?,
@@ -127,6 +134,9 @@ class DartEarningsController(
             current = analysis?.current?.toResponse(),
             previousQuarter = analysis?.previousQuarter?.toResponse(),
             priorYear = analysis?.priorYear?.toResponse(),
+            comparisons = analysis?.comparisons?.let {
+                DartComparisonStatusesResponse(previousQuarter = it.previousQuarter.name, priorYear = it.priorYear.name)
+            },
             metrics = analysis?.let {
                 DartMetricsResponse(
                     operatingMarginPct = it.operatingMarginPct,

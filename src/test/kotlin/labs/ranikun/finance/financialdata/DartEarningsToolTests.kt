@@ -5,6 +5,7 @@ import labs.ranikun.finance.financialdata.adapter.DartOpenApiGateway
 import labs.ranikun.finance.financialdata.application.DartCompanyCodeMap
 import labs.ranikun.finance.financialdata.application.DartEarningsTool
 import labs.ranikun.finance.financialdata.domain.DartEarningsRequest
+import labs.ranikun.finance.financialdata.domain.DartComparisonStatus
 import labs.ranikun.finance.financialdata.domain.DartFiscalQuarter
 import labs.ranikun.finance.financialdata.domain.DartReportPeriod
 import labs.ranikun.finance.financialdata.domain.DartValueScope
@@ -407,6 +408,99 @@ class DartEarningsToolTests {
                 DartEarningsRequest("99000001", 2025, DartReportPeriod.H1),
             )
             assertEquals(expected, result.status, "status $code")
+        }
+    }
+
+    // ---- 계약 v2 8.1: 비교 조회 상태(comparisons) ----
+
+    @Test
+    fun `both comparisons computed when previous quarter and prior year are usable`() {
+        val result = tool(FakeDart(fixtureA)).analyze(DartEarningsRequest("99000001", 2025, DartReportPeriod.H1))
+
+        assertEquals(DartComparisonStatus.COMPUTED, result.comparisons?.previousQuarter)
+        assertEquals(DartComparisonStatus.COMPUTED, result.comparisons?.priorYear)
+    }
+
+    @Test
+    fun `Q1 previous quarter is NOT_APPLICABLE and an unusable prior year is FAILED`() {
+        // 2024 Q1 픽스처가 없으므로 전년 Q1은 NO_DATA로 떨어진다.
+        val fake = FakeDart(mapOf("99000001|2025|11013" to body(rceptA, revenue(rceptA, "100,000,000,000"))))
+        val result = tool(fake).analyze(DartEarningsRequest("99000001", 2025, DartReportPeriod.Q1))
+
+        assertEquals(DartComparisonStatus.NOT_APPLICABLE, result.comparisons?.previousQuarter)
+        assertEquals(DartComparisonStatus.FAILED, result.comparisons?.priorYear)
+        assertEquals(DartToolStatus.NO_DATA, result.priorYear?.status)
+    }
+
+    @Test
+    fun `annual report has NOT_APPLICABLE previous quarter`() {
+        // 연간 보고서(11011) 현재 값을 준비한다. 없으면 현재 기간 실패로 comparisons가 null이 된다.
+        val annual = fixtureA + mapOf(
+            "99000001|2025|11011" to body(rceptA, revenue(rceptA, "4,000,000,000,000"), operating(rceptA, "400,000,000,000")),
+        )
+        val result = tool(FakeDart(annual)).analyze(DartEarningsRequest("99000001", 2025, DartReportPeriod.ANNUAL))
+
+        assertEquals(DartToolStatus.OK, result.status)
+        assertEquals(DartComparisonStatus.NOT_APPLICABLE, result.comparisons?.previousQuarter)
+    }
+
+    @Test
+    fun `previous quarter limit gives SKIPPED_LIMIT_EXCEEDED for prior year without calling it`() {
+        val fake = FakeDart(fixtureA + mapOf("99000001|2025|11013" to status("020")))
+        val result = tool(fake).analyze(DartEarningsRequest("99000001", 2025, DartReportPeriod.H1))
+
+        assertEquals(DartToolStatus.OK, result.status)
+        assertEquals(DartComparisonStatus.FAILED, result.comparisons?.previousQuarter)
+        assertEquals(DartComparisonStatus.SKIPPED_LIMIT_EXCEEDED, result.comparisons?.priorYear)
+        assertNull(result.priorYear)
+        assertTrue(fake.calledKeys.none { it == "99000001|2024|11012" }, "전년 동기는 호출하지 않아야 함")
+    }
+
+    @Test
+    fun `previous quarter with no data is FAILED and prior year is still computed`() {
+        val withoutPrevious = fixtureA.filterKeys { it != "99000001|2025|11013" }
+        val result = tool(FakeDart(withoutPrevious)).analyze(DartEarningsRequest("99000001", 2025, DartReportPeriod.H1))
+
+        assertEquals(DartComparisonStatus.FAILED, result.comparisons?.previousQuarter)
+        assertEquals(DartToolStatus.NO_DATA, result.previousQuarter?.status)
+        assertEquals(DartComparisonStatus.COMPUTED, result.comparisons?.priorYear)
+    }
+
+    @Test
+    fun `prior year limit is FAILED with the cause in priorYear status`() {
+        val fake = FakeDart(fixtureA + mapOf("99000001|2024|11012" to status("020")))
+        val result = tool(fake).analyze(DartEarningsRequest("99000001", 2025, DartReportPeriod.H1))
+
+        assertEquals(DartComparisonStatus.COMPUTED, result.comparisons?.previousQuarter)
+        assertEquals(DartComparisonStatus.FAILED, result.comparisons?.priorYear)
+        assertEquals(DartToolStatus.LIMIT_EXCEEDED, result.priorYear?.status)
+    }
+
+    @Test
+    fun `unusable current period gives null comparisons and makes no comparison calls`() {
+        val fake = FakeDart(fixtureA + mapOf("99000001|2025|11012" to status("020")))
+        val result = tool(fake).analyze(DartEarningsRequest("99000001", 2025, DartReportPeriod.H1))
+
+        assertEquals(DartToolStatus.LIMIT_EXCEEDED, result.status)
+        assertNull(result.comparisons)
+        assertEquals(1, fake.calledKeys.size)
+    }
+
+    @Test
+    fun `SKIPPED_TIME_BUDGET is defined on the wire but no current path produces it`() {
+        // 시간 예산 구현은 범위 밖이다. 값 정의만 있고 위 시나리오 어디에서도 나오지 않는다.
+        assertEquals(
+            setOf("COMPUTED", "NOT_APPLICABLE", "FAILED", "SKIPPED_LIMIT_EXCEEDED", "SKIPPED_TIME_BUDGET"),
+            DartComparisonStatus.entries.map { it.name }.toSet(),
+        )
+        val scenarios = listOf(
+            tool(FakeDart(fixtureA)).analyze(DartEarningsRequest("99000001", 2025, DartReportPeriod.H1)),
+            tool(FakeDart(fixtureA + mapOf("99000001|2025|11013" to status("020"))))
+                .analyze(DartEarningsRequest("99000001", 2025, DartReportPeriod.H1)),
+        )
+        scenarios.forEach { r ->
+            assertFalse(r.comparisons?.previousQuarter == DartComparisonStatus.SKIPPED_TIME_BUDGET)
+            assertFalse(r.comparisons?.priorYear == DartComparisonStatus.SKIPPED_TIME_BUDGET)
         }
     }
 }

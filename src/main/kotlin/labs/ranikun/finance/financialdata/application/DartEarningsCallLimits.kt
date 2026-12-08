@@ -1,5 +1,6 @@
 package labs.ranikun.finance.financialdata.application
 
+import labs.ranikun.finance.financialdata.domain.DartComparisonStatus
 import labs.ranikun.finance.financialdata.domain.DartReportPeriod
 import labs.ranikun.finance.financialdata.domain.DartToolStatus
 import labs.ranikun.finance.financialdata.domain.FsBasis
@@ -190,8 +191,10 @@ class DartEarningsQueryGuard(
     private fun DartEarningsQueryResult.isCacheable(): Boolean {
         val analysis = analysis ?: return false
         if (analysis.status != DartToolStatus.OK && analysis.status != DartToolStatus.PARTIAL) return false
-        return listOfNotNull(analysis.previousQuarter, analysis.priorYear).all {
-            it.status == DartToolStatus.OK || it.status == DartToolStatus.PARTIAL
+        // 계약 8.1: 비교가 FAILED·SKIPPED_*이면 캐시하지 않는다. 해당 없음(NOT_APPLICABLE)은 정상 결과다.
+        val comparisons = analysis.comparisons ?: return false
+        return listOf(comparisons.previousQuarter, comparisons.priorYear).all {
+            it == DartComparisonStatus.COMPUTED || it == DartComparisonStatus.NOT_APPLICABLE
         }
     }
 }

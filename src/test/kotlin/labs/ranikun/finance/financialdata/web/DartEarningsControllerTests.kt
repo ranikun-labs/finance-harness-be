@@ -92,6 +92,32 @@ class DartEarningsControllerTests {
     }
 
     @Test
+    fun `직전 분기 한도 초과면 최상위 OK를 유지하고 전년 동기를 SKIPPED_LIMIT_EXCEEDED로 알린다`() {
+        // 계약 v2 8.1: priorYear=null이 "해당 없음"이 아니라 "조회 건너뜀"임을 comparisons로 구분한다.
+        // validBody는 2025 Q3다. 직전 분기는 2025 H1(11012)이므로 그 조회를 한도 초과로 만든다.
+        val replies = DartEarningsFixtures.okReplies() +
+            mapOf("2025|11012" to labs.ranikun.finance.financialdata.domain.DartStatementsResult.Failed(
+                labs.ranikun.finance.financialdata.domain.DartToolStatus.LIMIT_EXCEEDED,
+            ))
+        mvc(configured = true, gateway = CountingDartGateway(replies))
+            .perform(post("/finance/dart-earnings/analysis").contentType(MediaType.APPLICATION_JSON).content(validBody))
+            .andExpect(status().isOk)
+            .andExpect(jsonPath("$.status").value("OK"))
+            .andExpect(jsonPath("$.priorYear").doesNotExist())
+            .andExpect(jsonPath("$.comparisons.previousQuarter").value("FAILED"))
+            .andExpect(jsonPath("$.comparisons.priorYear").value("SKIPPED_LIMIT_EXCEEDED"))
+    }
+
+    @Test
+    fun `데이터 소스 미설정이면 comparisons는 null이다`() {
+        val gateway = CountingDartGateway(DartEarningsFixtures.okReplies())
+        mvc(configured = false, gateway = gateway)
+            .perform(post("/finance/dart-earnings/analysis").contentType(MediaType.APPLICATION_JSON).content(validBody))
+            .andExpect(status().isOk)
+            .andExpect(jsonPath("$.comparisons").doesNotExist())
+    }
+
+    @Test
     fun `데이터 소스 미설정이면 가짜 수치 없이 명확한 상태를 돌려준다`() {
         val gateway = CountingDartGateway(DartEarningsFixtures.okReplies())
         mvc(configured = false, gateway = gateway)
