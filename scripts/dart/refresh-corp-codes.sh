@@ -15,7 +15,9 @@ set -euo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 OUT="$ROOT/src/main/resources/finance/dart/corp-codes.tsv"
 WORK="$(mktemp -d)"
-trap 'rm -rf "$WORK"' EXIT
+# 결과는 출력 파일과 같은 디렉터리의 임시 파일에 쓴 뒤 rename한다. 다른 파일시스템(/tmp)을 거치면 복사가 되어 원자적이지 않다.
+STAGED="$(mktemp "$OUT.XXXXXX")"
+trap 'rm -rf "$WORK"; rm -f "$STAGED"' EXIT
 
 printf 'url = "https://opendart.fss.or.kr/api/corpCode.xml?crtfc_key=%s"\n' "$FINANCE_DART_API_KEY" > "$WORK/curl.conf"
 chmod 600 "$WORK/curl.conf"
@@ -23,13 +25,23 @@ curl -sS --max-time 120 -K "$WORK/curl.conf" -o "$WORK/corpCode.bin"
 
 # 내려받은 파일은 신뢰하지 않는다. zip이 아니면 DART 오류 응답이므로 상태 코드만 보여준다.
 # 인터프리터는 -I(격리 모드)로 실행하고, 파일은 인자로만 넘긴다.
-python3 -I - "$WORK/corpCode.bin" "$WORK/corp-codes.tsv" <<'PY'
+python3 -I - "$WORK/corpCode.bin" "$STAGED" <<'PY'
 import re
 import sys
+import unicodedata
 import zipfile
 import xml.etree.ElementTree as ET
 
 src, dst = sys.argv[1], sys.argv[2]
+LEGAL_FORM = re.compile(r"\(주\)|주식회사")
+
+
+def normalize_name(raw):
+    # DartCompanyNameNormalizer(DartCorpCodeCatalog.kt)와 같은 규칙이다.
+    # NFKC, 소문자, 법인 표기 제거 뒤 글자·숫자만 남긴다. Kotlin isLetterOrDigit ≈ isalpha or isdecimal.
+    folded = unicodedata.normalize("NFKC", raw).lower()
+    return "".join(ch for ch in LEGAL_FORM.sub("", folded) if ch.isalpha() or ch.isdecimal())
+
 
 if not zipfile.is_zipfile(src):
     text = open(src, "rb").read(4096).decode("utf-8", "replace")
@@ -47,14 +59,19 @@ with zipfile.ZipFile(src) as zf:
     root = ET.fromstring(zf.read(names[0]))
 
 rows = {}
+skipped = 0
 for node in root.iter("list"):
     stock = (node.findtext("stock_code") or "").strip()
     if not stock:
         continue  # 비상장 회사는 제외한다.
     corp = (node.findtext("corp_code") or "").strip()
     name = " ".join((node.findtext("corp_name") or "").split())
-    if not re.fullmatch(r"\d{6}", stock) or not re.fullmatch(r"\d{8}", corp) or not name:
-        sys.exit("형식이 맞지 않는 행이 있어 중단합니다.")
+    # 형식이 틀리거나 정규화하면 이름이 비는 행은 건너뛰고 개수만 센다.
+    # 카탈로그(DartCorpCodeCatalog.parse)가 이런 행을 거부하므로 여기서 빼지 않으면 앱 기동이 막힌다.
+    # 숫자 검사는 Kotlin 정규식(\d = ASCII)과 맞추려고 [0-9]를 쓴다.
+    if not re.fullmatch(r"[0-9]{6}", stock) or not re.fullmatch(r"[0-9]{8}", corp) or not normalize_name(name):
+        skipped += 1
+        continue
     if stock in rows:
         sys.exit("종목코드 중복이 있어 중단합니다.")
     rows[stock] = (corp, name)
@@ -64,10 +81,10 @@ with open(dst, "w", encoding="utf-8", newline="\n") as f:
     for stock in sorted(rows):
         corp, name = rows[stock]
         f.write("%s\t%s\t%s\n" % (stock, corp, name))
-print("상장사 %d건 추출" % len(rows))
+print("상장사 %d건 추출, 비정상 행 %d건 제외" % (len(rows), skipped))
 PY
 
-# 추출 결과를 검증한 뒤 원자적으로 교체한다.
-mv "$WORK/corp-codes.tsv" "$OUT.tmp"
-mv "$OUT.tmp" "$OUT"
+# 추출 파일은 mktemp가 만든 0600이므로 일반 파일 권한으로 맞춘 뒤 같은 디렉터리에서 rename한다.
+chmod 644 "$STAGED"
+mv -f "$STAGED" "$OUT"
 echo "갱신 완료: ${OUT#"$ROOT"/}"
