@@ -2,7 +2,7 @@ name: Finance DEV release PR validation
 
 on:
   pull_request:
-    branches: [main, dev]
+    branches: [main]
 
 
 permissions:
