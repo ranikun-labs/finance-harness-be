@@ -12,6 +12,10 @@ set -euo pipefail
 
 : "${FINANCE_DART_API_KEY:?FINANCE_DART_API_KEY 환경변수가 필요합니다}"
 
+# 상장사 행 중 건너뛴 행의 비율 상한(%). 넘으면 DART 형식이 바뀌었거나 응답이 깨진 것으로 보고 기존 파일을 두고 중단한다.
+# 분모는 전체 행이 아니라 상장사 행이다. 비상장 행은 건너뛰기 대상이 아니므로 비율에 넣으면 기준이 무의미해진다.
+MAX_SKIPPED_PERCENT=1
+
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 OUT="$ROOT/src/main/resources/finance/dart/corp-codes.tsv"
 WORK="$(mktemp -d)"
@@ -25,14 +29,14 @@ curl -sS --max-time 120 -K "$WORK/curl.conf" -o "$WORK/corpCode.bin"
 
 # 내려받은 파일은 신뢰하지 않는다. zip이 아니면 DART 오류 응답이므로 상태 코드만 보여준다.
 # 인터프리터는 -I(격리 모드)로 실행하고, 파일은 인자로만 넘긴다.
-python3 -I - "$WORK/corpCode.bin" "$STAGED" <<'PY'
+python3 -I - "$WORK/corpCode.bin" "$STAGED" "$MAX_SKIPPED_PERCENT" <<'PY'
 import re
 import sys
 import unicodedata
 import zipfile
 import xml.etree.ElementTree as ET
 
-src, dst = sys.argv[1], sys.argv[2]
+src, dst, max_percent = sys.argv[1], sys.argv[2], int(sys.argv[3])
 LEGAL_FORM = re.compile(r"\(주\)|주식회사")
 
 
@@ -75,6 +79,16 @@ for node in root.iter("list"):
     if stock in rows:
         sys.exit("종목코드 중복이 있어 중단합니다.")
     rows[stock] = (corp, name)
+
+# 검증은 파일을 쓰기 전에 끝낸다. 중단하면 기존 리소스 파일은 건드리지 않는다.
+listed = len(rows) + skipped
+if not rows:
+    sys.exit("상장사를 한 건도 추출하지 못해 중단합니다. 기존 파일은 그대로 둡니다.")
+if skipped * 100 > listed * max_percent:
+    sys.exit(
+        "건너뛴 상장사 행이 %d건(상장사 행 %d건 중 %.2f%%)으로 기준 %d%%를 넘어 중단합니다. 기존 파일은 그대로 둡니다."
+        % (skipped, listed, skipped * 100.0 / listed, max_percent)
+    )
 
 with open(dst, "w", encoding="utf-8", newline="\n") as f:
     f.write("stock_code\tcorp_code\tcorp_name\n")
