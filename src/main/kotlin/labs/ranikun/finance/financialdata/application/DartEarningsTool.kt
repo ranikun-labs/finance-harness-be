@@ -22,7 +22,7 @@ fun interface DartStatementsGateway {
     fun fetchStatements(corpCode: String, bsnsYear: Int, reprtCode: String, fsDiv: String): DartStatementsResult
 }
 
-/** 종목코드(6자리) → DART 고유번호(8자리) 매핑. 실제 corpCode.xml 적재는 후속 작업. */
+/** 종목코드(6자리) → DART 고유번호(8자리) 매핑. 값은 DartCorpCodeCatalog가 클래스패스 파일에서 읽어 주입한다. 파일에 항목이 없으면 모든 요청이 UNKNOWN_COMPANY다(계약 3.1절). */
 class DartCompanyCodeMap(entries: Map<String, String>) {
     private val corpCodeByStockCode: Map<String, String> = entries.entries.associate { (stock, corp) ->
         require(STOCK_CODE.matches(stock.trim())) { "종목코드 형식 오류" }

@@ -70,7 +70,7 @@ class DartEarningsQueryServiceTests {
 
         val text = result.interpretation.text!!
         assertTrue(text.contains("직전 분기 대비 영업이익은 적자가 이어졌습니다."), text)
-        assertTrue(text.contains("전년 동기 대비 영업이익은 적자로 전환했습니다."), text)
+        assertTrue(text.contains("전년 동기 대비 영업이익은 흑자에서 적자로 전환했습니다."), text)
         assertFalse(text.contains("50.00%"), text)
         assertTrue(text.contains("직전 분기 대비 매출액은 10.00% 증가했습니다."), text)
         assertEquals(BigDecimal("50.00"), result.analysis!!.operatingProfitQoqPct)
@@ -86,7 +86,9 @@ class DartEarningsQueryServiceTests {
         val result = query(service(CountingDartGateway(replies)))
 
         val text = result.interpretation.text!!
-        assertTrue(text.contains("직전 분기 대비 영업이익은 흑자로 전환했습니다."), text)
+        assertTrue(text.contains("직전 분기 대비 영업이익은 적자에서 흑자로 전환했습니다."), text)
+        // 전환 판정이 우선이라 같은 기준의 "모두 증가" 문장은 나오지 않는다(계약 2.2절 첫 일치 규칙).
+        assertFalse(text.contains("직전 분기 대비 매출액과 영업이익이 모두 증가했습니다."), text)
         assertTrue(text.contains("전년 동기 대비 영업이익은 99.88% 감소했습니다."), text)
     }
 
@@ -158,6 +160,39 @@ class DartEarningsQueryServiceTests {
         assertEquals(EarningsQueryStatus.PARTIAL, result.status)
         assertEquals(EarningsInterpretationStatus.SKIPPED, result.interpretation.status)
         assertFalse(called, "PARTIAL 결과는 모델을 호출하지 않는다")
+    }
+
+    @Test
+    fun `정상 fixture의 해석 sections는 사실 문장, 판정 문장 순서이고 text는 sections를 공백으로 이은 값이다`() {
+        val result = query(service(CountingDartGateway(DartEarningsFixtures.okReplies())))
+
+        val sections = result.interpretation.sections
+        assertEquals(
+            listOf(
+                "PERIOD_HEADING", "REVENUE_AMOUNT", "OPERATING_PROFIT_AMOUNT", "OPERATING_MARGIN",
+                "REVENUE_QOQ", "OPERATING_PROFIT_QOQ", "REVENUE_YOY", "OPERATING_PROFIT_YOY", "SOURCE_RECEIPT",
+                "INTERP_BOTH_UP", "INTERP_BOTH_UP",
+            ),
+            sections.map { it.templateId },
+        )
+        assertEquals(sections.map { it.text }.joinToString(" "), result.interpretation.text)
+    }
+
+    @Test
+    fun `PARTIAL이고 비교가 건너뛰어지면 해석 sections와 text는 비어 있고 수치와 비교 상태는 그대로 나간다`() {
+        // 현재 기간은 영업이익 결측(PARTIAL), 직전 분기는 한도 초과로 건너뜀. 해석은 SKIPPED여야 한다(계약 2.1·2.5절).
+        val replies = DartEarningsFixtures.okReplies() + mapOf(
+            "2025|11014" to DartEarningsFixtures.ok(revenue = "1,100,000", operatingProfit = null),
+            "2025|11012" to DartStatementsResult.Failed(DartToolStatus.LIMIT_EXCEEDED),
+        )
+        val result = query(service(CountingDartGateway(replies)))
+
+        assertEquals(EarningsQueryStatus.PARTIAL, result.status)
+        assertEquals(EarningsInterpretationStatus.SKIPPED, result.interpretation.status)
+        assertNull(result.interpretation.text)
+        assertTrue(result.interpretation.sections.isEmpty())
+        assertEquals("SKIPPED_LIMIT_EXCEEDED", result.analysis!!.comparisons!!.priorYear.name)
+        assertNull(result.analysis!!.revenueQoqPct)
     }
 
     @Test
