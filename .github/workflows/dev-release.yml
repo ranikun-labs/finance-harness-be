@@ -2,7 +2,7 @@ name: Finance DEV release
 
 on:
   push:
-    branches: [dev]
+    branches: [main]
   workflow_dispatch:
     inputs:
       deploy_enabled:
@@ -13,9 +13,15 @@ on:
 
 permissions: {}
 
+# One release chain at a time for main. Cancelling a run mid-publish would leave an unclear image/DB state,
+# so queued runs wait instead; the shared deploy job's stale-commit check skips superseded runs.
+concurrency:
+  group: finance-dev-release-${{ github.ref }}
+  cancel-in-progress: false
+
 jobs:
   auto-release-gate:
-    if: github.event_name == 'push' && github.repository == 'ranikun-labs/finance-harness-be' && github.ref == 'refs/heads/dev'
+    if: github.event_name == 'push' && github.repository == 'ranikun-labs/finance-harness-be' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     timeout-minutes: 5
     environment: dev-finance-auto-release
@@ -38,7 +44,7 @@ jobs:
     if: >-
       always() && github.repository == 'ranikun-labs/finance-harness-be' &&
       ((github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main') ||
-       (github.event_name == 'push' && github.ref == 'refs/heads/dev' && needs.auto-release-gate.result == 'success'))
+       (github.event_name == 'push' && github.ref == 'refs/heads/main' && needs.auto-release-gate.result == 'success'))
     runs-on: ubuntu-latest
     timeout-minutes: 35
     permissions:
@@ -65,11 +71,17 @@ jobs:
     permissions:
       contents: read
       id-token: write
-    uses: ranikun-labs/platform-infra/.github/workflows/dev-ecs-release.yml@369b6e42de0dbd93d05b4dec56ac5acdf74f8ba0
+    uses: ranikun-labs/platform-infra/.github/workflows/dev-ecs-release.yml@ee4c93c21a3df7d63517c1cb931fd3b917f106f0
     with:
       service: finance
       dockerfile: Dockerfile
       context: .
       deploy_enabled: ${{ github.event_name == 'push' || inputs.deploy_enabled }}
       test_sha: ${{ github.sha }}
-      require_current_dev_tip: ${{ github.event_name == 'push' }}
+      # Stale-commit check only for automatic pushes: a newer main push supersedes this run.
+      # Manual dispatch stays unchecked so reruns and rollbacks are not blocked by a newer tip.
+      deploy_ref: ${{ github.event_name == 'push' && 'main' || '' }}
+      # Flyway migrations under this path gate deploys. The operator-confirmed applied SHA
+      # lives in the repository variable DB_APPLIED_SHA_FINANCE; unset means every deploy is skipped.
+      migration_path_regex: '^src/main/resources/db/migration/'
+      db_applied_sha: ${{ vars.DB_APPLIED_SHA_FINANCE }}
