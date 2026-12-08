@@ -20,9 +20,11 @@ enum class EarningsQueryStatus {
     UPSTREAM_ERROR,
 }
 
+/** 해석 결과. GENERATED일 때만 sections와 text를 채우고, 그 밖에는 sections=[], text=null이다(계약 2.1절). */
 data class EarningsInterpretation(
     val status: EarningsInterpretationStatus,
     val text: String?,
+    val sections: List<InterpretationSection> = emptyList(),
 )
 
 data class DartEarningsQueryResult(
@@ -81,6 +83,7 @@ class DartEarningsQueryService(
             operatingProfitKrw = operatingProfit,
             previousQuarterOperatingProfitKrw = previousQuarter?.operatingProfitKrw,
             priorYearOperatingProfitKrw = priorYear?.operatingProfitKrw,
+            comparisons = analysis.comparisons,
             operatingMarginPct = analysis.operatingMarginPct,
             // 영업이익 증감률 문장은 기준값이 양수이고 이번 값이 0 이상일 때만 쓴다(계약 규칙 7). 적자 축소가 "증가"로 읽히는 것을 막고,
             // 0원으로 줄어든 경우(-100.00%)는 감소로 쓴다. 기준이 0 이하면 방향을 정할 수 없어 생략한다.
@@ -100,8 +103,12 @@ class DartEarningsQueryService(
         } catch (_: Exception) {
             null
         }
-        // 문장은 코드가 소유한 틀로만 만든다. 모델 출력은 틀 ID 목록이고, 자유 문장은 응답에 들어갈 수 없다.
-        return EarningsSentenceComposer.compose(selected, facts)
+        // 문장은 코드가 소유한 틀로만 만든다. 생성기 예외는 해석만 UNAVAILABLE로 두고 수치는 그대로 준다(계약 2.5절).
+        return try {
+            EarningsSentenceComposer.compose(selected, facts)
+        } catch (_: Exception) {
+            EarningsInterpretation(EarningsInterpretationStatus.UNAVAILABLE, null)
+        }
     }
 
     private fun Long?.isPositive(): Boolean = this != null && this > 0L

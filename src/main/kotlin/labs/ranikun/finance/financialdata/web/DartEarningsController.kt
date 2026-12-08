@@ -65,9 +65,18 @@ data class DartMetricsResponse(
     val operatingProfitYoyPct: BigDecimal?,
 )
 
+/** 해석 문장 한 개. kind는 FACT·INTERPRETATION·UNKNOWN, templateId는 계약 2.1~2.3절의 틀 ID다. */
+data class InterpretationSectionResponse(
+    val kind: String,
+    val templateId: String,
+    val text: String,
+)
+
+/** 해석. text는 sections를 공백으로 이은 값이다(GENERATED가 아니면 sections=[], text=null). text 필드는 하위호환용으로 유지한다. */
 data class InterpretationResponse(
     val status: String,
     val text: String?,
+    val sections: List<InterpretationSectionResponse>,
 )
 
 /** 비교 조회 상태(계약 v2 8.1). 값은 DartComparisonStatus 이름이다. 현재 기간 실패 또는 데이터 소스 미설정이면 응답 전체가 null이다. */
@@ -95,7 +104,7 @@ data class DartEarningsAnalysisResponse(
 data class DartEarningsErrorResponse(val code: String, val message: String)
 
 /**
- * 기업 실적 조회 API(RPL-300 1단계). 계약: docs/contracts/dart-earnings-interpretation-v1.md.
+ * 기업 실적 조회 API(RPL-300 1단계). 계약: docs/contracts/dart-earnings-interpretation-v2.md.
  * 인증: 현재 사용자(CurrentUserPort)가 있어야 한다. 익명 요청은 거부된다.
  */
 @RestController
@@ -148,7 +157,11 @@ class DartEarningsController(
             },
             notes = analysis?.notes ?: listOf("DART 데이터 소스 미설정: 조회를 수행하지 않았습니다."),
             retrievedAtKst = analysis?.retrievedAtKst,
-            interpretation = InterpretationResponse(interpretation.status.name, interpretation.text),
+            interpretation = InterpretationResponse(
+                status = interpretation.status.name,
+                text = interpretation.text,
+                sections = interpretation.sections.map { InterpretationSectionResponse(it.kind.name, it.templateId, it.text) },
+            ),
         )
     }
 
