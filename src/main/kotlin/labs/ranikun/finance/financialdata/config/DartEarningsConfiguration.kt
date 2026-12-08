@@ -6,6 +6,7 @@ import labs.ranikun.finance.financialdata.application.DartEarningsQueryGuard
 import labs.ranikun.finance.financialdata.application.DartEarningsQueryService
 import labs.ranikun.finance.financialdata.application.DartEarningsRateLimiter
 import labs.ranikun.finance.financialdata.application.DartEarningsResultCache
+import labs.ranikun.finance.financialdata.application.DartCorpCodeCatalog
 import labs.ranikun.finance.financialdata.application.DartEarningsTool
 import labs.ranikun.finance.financialdata.application.EarningsInterpretationPort
 import org.springframework.beans.factory.annotation.Value
@@ -20,14 +21,23 @@ import java.time.Duration
  * dev에서는 신뢰 컨텍스트(Gateway envelope)가 현재 사용자를 제공한다.
  * DART 키는 FINANCE_DART_API_KEY로만 받는다. 값이 비어 있으면 DART를 호출하지 않는다.
  * 해석 포트는 가짜 모델이다(실제 AI 연결은 2단계).
+ * 종목→고유번호 매핑은 클래스패스 회사 사전(finance/dart/corp-codes.tsv)에서 읽는다. 파일이 비어 있으면 UNKNOWN_COMPANY다.
  */
 @Configuration(proxyBeanMethods = false)
 @Profile("!prod & !production & (local | test | dev)")
 class DartEarningsConfiguration {
 
     @Bean
-    fun dartEarningsTool(@Value("\${finance.dart.api-key:}") apiKey: String): DartEarningsTool =
-        DartEarningsTool(gateway = DartOpenApiGateway(apiKey))
+    fun dartCorpCodeCatalog(): DartCorpCodeCatalog = DartCorpCodeCatalog.loadFromClasspath()
+
+    @Bean
+    fun dartEarningsTool(
+        @Value("\${finance.dart.api-key:}") apiKey: String,
+        catalog: DartCorpCodeCatalog,
+    ): DartEarningsTool = DartEarningsTool(
+        gateway = DartOpenApiGateway(apiKey),
+        companyCodes = catalog.companyCodeMap(),
+    )
 
     @Bean
     fun earningsInterpretationPort(): EarningsInterpretationPort = DeterministicEarningsInterpretationAdapter()
