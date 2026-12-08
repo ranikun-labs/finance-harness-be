@@ -105,6 +105,8 @@ class DartQuestionParser(
         STOCK_CODE.findAll(text).forEach { m ->
             if (catalog.findByStockCode(m.value) != null) codes += m.value else unknown = true
         }
+        // 종목코드를 직접 쓰면 회사는 그 코드로 정해진다. 뒤 단어로 이름을 다시 판정하지 않는다(계약 3.0절).
+        val directCode = codes.isNotEmpty()
         val tokens = text.split(SEPARATOR).filter { it.isNotEmpty() }
         var unsafeTail = false
         for (start in tokens.indices) {
@@ -120,12 +122,13 @@ class DartQuestionParser(
                 }
             }
         }
-        return CompanyMatch(codes, unknown, unsafeTail)
+        return CompanyMatch(codes, unknown, unsafeTail && !directCode)
     }
 
-    private fun isNonCompanyWord(token: String): Boolean =
-        token.first().isDigit() || NON_COMPANY_QUARTER.matches(token) ||
-            token in NON_COMPANY_WORDS
+    /** 조사를 뗀 형태(실적은→실적)도 비회사 어휘로 본다. */
+    private fun isNonCompanyWord(token: String): Boolean = variantsOf(token).any { word ->
+        word.first().isDigit() || NON_COMPANY_QUARTER.matches(word) || word in NON_COMPANY_WORDS
+    }
 
     /** 끝 조사 한 글자를 떼어 본 변형. 떼고 남은 말이 사전 이름과 맞을 때만 쓰인다. */
     private fun variantsOf(token: String): List<String> {
@@ -204,7 +207,7 @@ class DartQuestionParser(
         val NON_COMPANY_WORDS = setOf(
             "연간", "사업보고서", "분기", "분기보고서", "반기", "상반기", "하반기", "연결", "별도",
             "실적", "매출", "매출액", "영업이익", "당기순이익", "순이익", "영업손익",
-            "작년", "재작년", "올해", "금년", "연도", "년도",
+            "작년", "재작년", "올해", "금년", "지난해", "전년", "전년도", "연도", "년도",
             "의", "은", "는", "이", "가", "을", "를", "과", "와", "에", "도", "로", "에서",
         )
         val NON_COMPANY_QUARTER = Regex("(?i)q[1-4]|[1-4]q")
