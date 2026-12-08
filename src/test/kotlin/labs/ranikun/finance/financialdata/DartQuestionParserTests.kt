@@ -161,6 +161,33 @@ class DartQuestionParserTests {
     }
 
     @Test
+    fun `회사명 뒤 단어에 조사가 붙어도 비회사 어휘로 본다 (RPL-380)`() {
+        assertResolved("가나다전자 실적은 2024년 1분기", resolved("900001", 2024, DartReportPeriod.Q1))
+        assertResolved("가나다전자 영업이익은 2024년 1분기", resolved("900001", 2024, DartReportPeriod.Q1))
+        assertResolved("가나다전자 매출이 2024년 1분기", resolved("900001", 2024, DartReportPeriod.Q1))
+        // 반례: 조사를 떼도 비회사 어휘가 아니면 여전히 회사명 뒤 모르는 말이다.
+        assertUnresolved("가나다전자 바이오는 2024년 1분기", DartQuestionUnresolvedReason.NO_COMPANY)
+    }
+
+    @Test
+    fun `지난해와 전년은 비회사 어휘이고 연도 실패로 안내한다 (RPL-380)`() {
+        // 상대 표현으로 인정하지 않으므로 회사를 찾은 뒤 연도가 없다고 안내한다. 회사 실패로 안내하지 않는다.
+        assertUnresolved("가나다전자 지난해 1분기", DartQuestionUnresolvedReason.NO_YEAR)
+        assertUnresolved("가나다전자 전년 1분기", DartQuestionUnresolvedReason.NO_YEAR)
+        assertUnresolved("가나다전자 전년도 1분기", DartQuestionUnresolvedReason.NO_YEAR)
+    }
+
+    @Test
+    fun `종목코드 직접 입력에는 회사명 뒤 단어 규칙을 적용하지 않는다 (RPL-380)`() {
+        assertResolved("900001 가나다전자 바이오 2024년 1분기", resolved("900001", 2024, DartReportPeriod.Q1))
+        // 반례: 종목코드와 회사명이 다른 회사를 가리키면 기존처럼 모호로 남긴다.
+        assertUnresolved("900002 가나다전자 2024년 1분기", DartQuestionUnresolvedReason.AMBIGUOUS_COMPANY)
+        assertUnresolved("900003 가나다전자 바이오 2024년 1분기", DartQuestionUnresolvedReason.AMBIGUOUS_COMPANY)
+        // 반례: 회사명만 있으면 규칙을 그대로 적용한다.
+        assertUnresolved("가나다전자 바이오 2024년 1분기", DartQuestionUnresolvedReason.NO_COMPANY)
+    }
+
+    @Test
     fun `너무 긴 질문은 파싱하지 않고 거부한다`() {
         assertUnresolved("가".repeat(201) + " 가나다전자 2024년 1분기", DartQuestionUnresolvedReason.QUESTION_TOO_LONG)
     }
