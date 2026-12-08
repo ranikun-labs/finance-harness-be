@@ -2,7 +2,7 @@ name: Finance investment composite API E2E
 
 on:
   push:
-    branches: [main]
+    branches: [dev, main]
   workflow_dispatch:
 
 permissions:
@@ -14,7 +14,7 @@ concurrency:
 
 jobs:
   disposable-composite-e2e:
-    if: github.repository == 'ranikun-labs/finance-harness-be' && github.ref == 'refs/heads/main'
+    if: github.repository == 'ranikun-labs/finance-harness-be' && (github.ref == 'refs/heads/dev' || github.ref == 'refs/heads/main')
     runs-on: ubuntu-latest
     timeout-minutes: 35
     services:
@@ -73,7 +73,7 @@ jobs:
           WORKFLOW_SOURCE_SHA: ${{ github.sha }}
         run: |
           set -euo pipefail
-          test "$GITHUB_REF" = "refs/heads/main"
+          [[ "$GITHUB_REF" == "refs/heads/dev" || "$GITHUB_REF" == "refs/heads/main" ]]
           test "$(git -C candidate rev-parse HEAD)" = "$WORKFLOW_SOURCE_SHA"
           test "$(git -C finance-source rev-parse HEAD)" = "$WORKFLOW_SOURCE_SHA"
           test "$(git -C finance-source rev-parse 'HEAD^{tree}')" = "$(git -C candidate rev-parse 'HEAD^{tree}')"
