@@ -600,11 +600,30 @@ class EarningsSentenceTemplateTests {
             facts(prevOpKrw = -100L, opKrw = 50L, priorOpKrw = -100L),
             facts(prevOpKrw = 100L, opKrw = 80L, opQoq = "-20.00", revenueQoq = "10.00"),
         ).map { it.copy(comparisons = DartComparisonStatuses(DartComparisonStatus.FAILED, DartComparisonStatus.SKIPPED_LIMIT_EXCEEDED)) }
-        for (f in sets) {
+        // 빠졌던 틀을 만드는 입력: 두 기준 모두 하락, 매출 하락·영업이익 상승, 전년 동기 시간 예산 건너뜀(UNKNOWN_COMPARISON_TIME).
+        val extra = listOf(
+            facts(prevOpKrw = 100L, opKrw = 95L, revenueQoq = "-5.00", opQoq = "-5.00")
+                .copy(comparisons = DartComparisonStatuses(DartComparisonStatus.FAILED, DartComparisonStatus.SKIPPED_LIMIT_EXCEEDED)),
+            facts(prevOpKrw = 100L, opKrw = 120L, revenueQoq = "-10.00", opQoq = "20.00")
+                .copy(comparisons = DartComparisonStatuses(DartComparisonStatus.FAILED, DartComparisonStatus.SKIPPED_LIMIT_EXCEEDED)),
+            facts().copy(comparisons = DartComparisonStatuses(DartComparisonStatus.COMPUTED, DartComparisonStatus.SKIPPED_TIME_BUDGET)),
+        )
+        // 계약 2.2·2.3절의 판정 틀 8종, 알 수 없음 틀 3종, FACT 틀 전부와 머리문장. 이 집합과 생성 결과가 정확히 같아야 한다.
+        val allTemplateIds = EarningsSentenceTemplate.entries.map { it.name }.toSet() + setOf(
+            "PERIOD_HEADING",
+            "INTERP_TURN_TO_LOSS", "INTERP_TURN_TO_PROFIT", "INTERP_LOSS_CONTINUES", "INTERP_BOTH_UP",
+            "INTERP_BOTH_DOWN", "INTERP_REVENUE_UP_PROFIT_DOWN", "INTERP_REVENUE_DOWN_PROFIT_UP", "INTERP_NO_CHANGE",
+            "UNKNOWN_COMPARISON_LIMIT", "UNKNOWN_COMPARISON_TIME", "UNKNOWN_COMPARISON_FAILED",
+        )
+        val produced = mutableSetOf<String>()
+        for (f in sets + extra) {
             val result = compose(DeterministicEarningsInterpretationAdapter().selectTemplates(f), f)
+            assertEquals(EarningsInterpretationStatus.GENERATED, result.status)
             for (section in result.sections) {
                 assertFalse(policy.containsMatchIn(section.text), "${section.templateId}: ${section.text}")
+                produced += section.templateId
             }
         }
+        assertEquals(allTemplateIds, produced, "생성된 틀 ID 집합이 전체 틀 ID 집합과 다르다")
     }
 }

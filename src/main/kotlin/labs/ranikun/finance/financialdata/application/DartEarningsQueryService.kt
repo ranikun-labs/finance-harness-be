@@ -43,6 +43,10 @@ class DartEarningsQueryService(
     private val tool: DartEarningsTool,
     private val dataSourceConfigured: Boolean,
     private val interpreter: EarningsInterpretationPort,
+    /** 문장 조립기. 기본값은 운영 조립기이며, 테스트만 예외를 던지는 조립기를 넣는다(동작 기본값 불변). */
+    private val composer: (List<String>?, EarningsFacts) -> EarningsInterpretation = { selected, facts ->
+        EarningsSentenceComposer.compose(selected, facts)
+    },
 ) {
     fun query(stockCode: String, bsnsYear: Int, period: DartReportPeriod, basis: FsBasis): DartEarningsQueryResult {
         if (!dataSourceConfigured) {
@@ -105,7 +109,7 @@ class DartEarningsQueryService(
         }
         // 문장은 코드가 소유한 틀로만 만든다. 생성기 예외는 해석만 UNAVAILABLE로 두고 수치는 그대로 준다(계약 2.5절).
         return try {
-            EarningsSentenceComposer.compose(selected, facts)
+            composer(selected, facts)
         } catch (_: Exception) {
             EarningsInterpretation(EarningsInterpretationStatus.UNAVAILABLE, null)
         }

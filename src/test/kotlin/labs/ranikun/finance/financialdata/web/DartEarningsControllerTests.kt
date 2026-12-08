@@ -89,6 +89,8 @@ class DartEarningsControllerTests {
             .andExpect(jsonPath("$.metrics.operatingMarginPct").value(10.00))
             .andExpect(jsonPath("$.interpretation.status").value("GENERATED"))
             .andExpect(jsonPath("$.interpretation.text").value(org.hamcrest.Matchers.containsString("1,100,000원")))
+            // RPL-368 MINOR-4: 응답 JSON에서 문장 구분이 나가는지 확인한다. 첫 문장은 사실(FACT)이다.
+            .andExpect(jsonPath("$.interpretation.sections[0].kind").value("FACT"))
     }
 
     @Test
@@ -126,6 +128,8 @@ class DartEarningsControllerTests {
             .andExpect(jsonPath("$.status").value("DATA_SOURCE_NOT_CONFIGURED"))
             .andExpect(jsonPath("$.interpretation.status").value("SKIPPED"))
             .andExpect(jsonPath("$.interpretation.text").doesNotExist())
+            // RPL-368 MINOR-4: 생략 상태에서는 문장 목록이 비어 있어야 한다(계약 2.1절 상태별 채움).
+            .andExpect(jsonPath("$.interpretation.sections").isEmpty())
             .andExpect(jsonPath("$.disclaimer").exists())
     }
 

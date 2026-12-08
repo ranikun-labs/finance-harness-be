@@ -2,7 +2,10 @@ package labs.ranikun.finance.financialdata
 
 import labs.ranikun.finance.financialdata.adapter.DeterministicEarningsInterpretationAdapter
 import labs.ranikun.finance.financialdata.application.DartEarningsQueryService
+import labs.ranikun.finance.financialdata.application.EarningsFacts
+import labs.ranikun.finance.financialdata.application.EarningsInterpretation
 import labs.ranikun.finance.financialdata.application.EarningsInterpretationPort
+import labs.ranikun.finance.financialdata.application.InterpretationKind
 import labs.ranikun.finance.financialdata.application.EarningsInterpretationStatus
 import labs.ranikun.finance.financialdata.application.EarningsQueryStatus
 import labs.ranikun.finance.financialdata.domain.DartReportPeriod
@@ -138,6 +141,35 @@ class DartEarningsQueryServiceTests {
     }
 
     @Test
+    fun `문장 조립기가 예외를 던지면 해석만 UNAVAILABLE이고 수치와 analysis는 정상 경로와 같다`() {
+        // RPL-368 MINOR-3: 조립기 예외 경로를 직접 검증한다. 정상 경로의 수치와 비교해 수치가 그대로인지 본다.
+        val baseline = query(service(CountingDartGateway(DartEarningsFixtures.okReplies())))
+        val throwingComposer: (List<String>?, EarningsFacts) -> EarningsInterpretation = { _, _ ->
+            throw IllegalStateException("조립기 내부 예외")
+        }
+        val tool = DartEarningsFixtures.tool(CountingDartGateway(DartEarningsFixtures.okReplies()))
+        val thrown = DartEarningsQueryService(
+            tool,
+            true,
+            DeterministicEarningsInterpretationAdapter(),
+            throwingComposer,
+        ).let { query(it) }
+
+        assertEquals(EarningsInterpretationStatus.UNAVAILABLE, thrown.interpretation.status)
+        assertTrue(thrown.interpretation.sections.isEmpty())
+        assertNull(thrown.interpretation.text)
+        assertEquals(EarningsQueryStatus.OK, thrown.status)
+        val analysis = thrown.analysis!!
+        val expected = baseline.analysis!!
+        assertEquals(expected.current.revenueKrw, analysis.current.revenueKrw)
+        assertEquals(expected.current.operatingProfitKrw, analysis.current.operatingProfitKrw)
+        assertEquals(expected.operatingMarginPct, analysis.operatingMarginPct)
+        assertEquals(expected.revenueQoqPct, analysis.revenueQoqPct)
+        assertEquals(expected.operatingProfitYoyPct, analysis.operatingProfitYoyPct)
+        assertEquals(expected.comparisons, analysis.comparisons)
+    }
+
+    @Test
     fun `응답 없음(null)은 UNAVAILABLE이고 빈 목록은 허용 목록 밖이라 버린다`() {
         val none = EarningsInterpretationPort { null }
         val nullResult = query(service(CountingDartGateway(DartEarningsFixtures.okReplies()), interpreter = none))
@@ -193,6 +225,25 @@ class DartEarningsQueryServiceTests {
         assertTrue(result.interpretation.sections.isEmpty())
         assertEquals("SKIPPED_LIMIT_EXCEEDED", result.analysis!!.comparisons!!.priorYear.name)
         assertNull(result.analysis!!.revenueQoqPct)
+    }
+
+    @Test
+    fun `직전 분기 조회가 실패하면 직전 분기 판정과 증감 문장은 나가지 않고 비교 상태는 FAILED로 남는다`() {
+        // RPL-368 NOTE-1: 판정은 비교 상태(COMPUTED)를 직접 보지 않고 기준 값의 존재로 정한다.
+        // 실제 조회 경로에서는 실패한 비교의 값이 비어 있으므로 판정이 나오지 않음을 확인한다(동작 불변 증명).
+        val replies = DartEarningsFixtures.okReplies() +
+            mapOf("2025|11012" to DartStatementsResult.Failed(DartToolStatus.UPSTREAM_ERROR))
+        val result = query(service(CountingDartGateway(replies)))
+
+        assertEquals(EarningsInterpretationStatus.GENERATED, result.interpretation.status)
+        assertEquals("FAILED", result.analysis!!.comparisons!!.previousQuarter.name)
+        assertNull(result.analysis!!.previousQuarter?.operatingProfitKrw)
+        val sections = result.interpretation.sections
+        val ids = sections.map { it.templateId }
+        assertFalse(ids.contains("REVENUE_QOQ") || ids.contains("OPERATING_PROFIT_QOQ"), ids.toString())
+        assertEquals(listOf("INTERP_BOTH_UP"), sections.filter { it.kind == InterpretationKind.INTERPRETATION }.map { it.templateId })
+        assertEquals(listOf("UNKNOWN_COMPARISON_FAILED"), sections.filter { it.kind == InterpretationKind.UNKNOWN }.map { it.templateId })
+        assertTrue(result.interpretation.text!!.contains("전년 동기 대비 영업이익은 37.50% 증가했습니다."))
     }
 
     @Test
