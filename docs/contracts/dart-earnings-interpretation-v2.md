@@ -29,7 +29,7 @@
 - 비교 상태 `comparisons`(RPL-358): **구현됨**.
   - 계산: `DartEarningsTool.kt:111-122`. 현재 기간을 못 받으면 `null`(`DartEarningsTool.kt:81`).
   - 응답: `DartEarningsController.kt:137-139`.
-  - `SKIPPED_TIME_BUDGET`은 값만 정의돼 있고 어떤 경로에서도 만들어지지 않는다(`DartEarningsTypes.kt:112-114` 주석).
+  - `SKIPPED_TIME_BUDGET`은 값만 정의돼 있고 어떤 경로에서도 만들어지지 않는다(`DartEarningsTypes.kt:109-114` 주석).
 - 질문 파서(RPL-361): **구현됨, 엔드포인트 미연결**.
   - 파서 `DartQuestionParser`(`DartQuestionParser.kt:60`), 실패 상태 `UNRESOLVED_QUESTION`(`DartQuestionParser.kt:45`), 안내 경로 `/app/analysis`(`DartQuestionParser.kt:11`).
   - `DartEarningsQuestionService`(`DartQuestionParser.kt:224`)는 테스트에서만 쓰며, 컨트롤러와 설정에 연결되어 있지 않다. 그래서 질문 문장으로 조회하는 API는 아직 없다.
@@ -40,7 +40,7 @@
 
 ## 2. 역할 분리 (결정 A, 결정 G)
 
-- **결정 A(유효)**: 계산은 코드가 한다. 매출액·영업이익·증감률·영업이익률은 `DartEarningsTool`이 계산한다(`DartEarningsTool.kt:44-46`).
+- **결정 A(유효)**: 계산은 코드가 한다. 매출액·영업이익·증감률·영업이익률은 `DartEarningsTool`이 계산한다(`DartEarningsTool.kt:45-48`).
 - **결정 G(Owner 2026-12-08, "지금은 코드, AI는 나중")**: 해석 문장의 **모든 종류**(FACT·INTERPRETATION·UNKNOWN)를 코드가 판정하고 만든다. 모델은 현재 호출하지 않는다.
   - 이전 v1·v2 초안의 "모델이 틀 ID만 고른다"는 AI를 다시 켤 때 적용할 규칙으로만 남는다.
   - AI 재연결 시 모델은 **틀 ID만** 고른다. 숫자·방향어·단위·기간은 여전히 코드가 채운다. 자유 문장 경로는 없다.
@@ -78,8 +78,8 @@
   - v1 틀 6·9번(흑자·적자 전환)은 v2에서 `INTERPRETATION`으로 옮긴다. 판정 문장이기 때문이다(2.2절 1·2번).
   - 출처는 `FACT`의 마지막 항목이다. v1 순서(출처가 맨 끝)를 유지하되 해석 문장보다 앞에 둔다.
 - **text 연결 규칙 (확정)**: `sections`의 `text`를 순서대로 **공백 한 칸**으로 잇는다. 줄바꿈은 넣지 않는다. 각 문장은 `.`으로 끝나므로 그대로 이어진다. `sections`가 비면 `text`는 `null`이다. `text`는 `sections`에서만 만든다.
-- **상태별 채움 (확정)**: `GENERATED`면 `FACT`·`INTERPRETATION`·`UNKNOWN`을 모두 넣는다. 그 밖의 상태면 `UNKNOWN`만 넣는다(없으면 빈 배열). 그래서 `UNAVAILABLE`·`OMITTED_*`인 응답의 `text`에는 비교 건너뜀 문장만 남을 수 있다. v1의 "`UNAVAILABLE`이면 `text`는 `null`"은 이 규칙으로 바뀐다.
-  - 숨은 비용: FE가 `text`만 보면 해석이 생략된 응답에서도 비교 건너뜀 문장을 해석처럼 보일 수 있다. FE는 `status`와 `kind`로 구분해야 한다.
+- **상태별 채움 (확정)**: `GENERATED`일 때만 `sections`(`FACT`·`INTERPRETATION`·`UNKNOWN`)와 `text`를 채운다. 그 밖의 상태(`SKIPPED`·`UNAVAILABLE`·`OMITTED_*`)는 `sections = []`, `text = null`이다. v1의 `text = null` 규칙을 그대로 유지한다.
+  - 생략 상태에서 비교를 건너뛴 사실은 `comparisons` 필드로만 드러난다. 예: 현재 기간이 `PARTIAL`이어도 비교 조회는 돌 수 있어 `SKIPPED_LIMIT_EXCEEDED`가 생길 수 있다(`DartEarningsTool.kt:93-98,118`). 이때 `interpretation`은 `SKIPPED`, `text`는 `null`이다(`DartEarningsQueryService.kt:54-58`).
 - `UNKNOWN`은 상태가 있으면 항상 넣는다(`GENERATED`일 때). 해석 생략 상태에서도 비교 건너뜀은 `comparisons`로 기계가 읽을 수 있다.
 - 해석이 생략돼도 `current`·`metrics`·`comparisons`는 그대로 나간다(v1 "역할 분리" 마지막 줄).
 
@@ -91,6 +91,7 @@
 - 매출 방향: `EarningsFacts`의 매출 증감률이 `null`이 아닐 때만 정의된다(기준 매출 > 0). `DartEarningsQueryService.kt:88-93`.
 - 영업이익 방향: 영업이익 증감률이 `null`이 아닐 때만 정의된다(기준 영업이익 > 0이고 이번 영업이익 ≥ 0). `DartEarningsQueryService.kt:88-93`.
 - 전환 판정: 기준 영업이익과 이번 영업이익의 부호. 0은 흑자도 적자도 아니다.
+- 기준 영업이익이 `null`이면 0으로 보지 않는다. 판정하지 않으며 전환·지속 문장을 만들지 않는다.
 
 첫 번째로 맞는 조건 하나만 쓴다.
 
@@ -100,7 +101,7 @@
 | 2 | 기준 영업이익 < 0, 이번 영업이익 > 0 | `INTERP_TURN_TO_PROFIT` | `{L} 영업이익은 적자에서 흑자로 전환했습니다.` |
 | 3 | 기준 영업이익 < 0, 이번 영업이익 < 0 | `INTERP_LOSS_CONTINUES` | `{L} 영업이익은 적자가 이어졌습니다.` |
 | 4 | 매출 방향과 영업이익 방향이 모두 정의되고 둘 다 0이 아님 | 아래 4-1~4-4 | |
-| 5 | 매출 방향과 영업이익 방향이 모두 정의되고 둘 다 표시값 0.00% | `INTERP_NO_CHANGE` | `{L} 매출액과 영업이익은 증감률이 모두 0.00%라 사실상 변화가 없었습니다.` |
+| 5 | 매출 방향과 영업이익 방향이 모두 정의되고 둘 다 표시값 0.00% | `INTERP_NO_CHANGE` | `{L} 매출액과 영업이익의 증감률은 모두 0.00%입니다.` |
 | 6 | 그 밖(한쪽만 0, 한쪽만 정의되지 않음 등) | 없음 | 문장을 만들지 않는다. 수치 문장(`FACT`)이 값을 말한다 |
 
 - 4-1 매출 증가·영업이익 증가: `INTERP_BOTH_UP` → `{L} 매출액과 영업이익이 모두 증가했습니다.`
@@ -108,7 +109,7 @@
 - 4-3 매출 증가·영업이익 감소: `INTERP_REVENUE_UP_PROFIT_DOWN` → `{L} 매출액은 증가했지만 영업이익은 감소했습니다.`
 - 4-4 매출 감소·영업이익 증가: `INTERP_REVENUE_DOWN_PROFIT_UP` → `{L} 매출액은 감소했지만 영업이익은 증가했습니다.`
 
-- 금지 어휘: "성장", "개선", "악화", "호조", "부진", "회복", "전망", "기대", 그리고 투자 권유 어휘. 이 틀은 `증가`·`감소`·`전환`·`지속`·`0.00%`만 쓴다(v1 규칙 12).
+- 금지 어휘: "성장", "개선", "악화", "호조", "부진", "회복", "전망", "기대", 그리고 투자 권유 어휘. 이 틀은 `증가`·`감소`·`흑자`·`적자`·`전환`·`지속`·`이어졌습니다`·`0.00%`만 쓴다(v1 규칙 12). 문장마다 사실만 말하고, "사실상 변화 없음" 같은 평가 문장은 쓰지 않는다.
 - "변화 미미"는 **임계값을 두지 않고** 표시값 0.00%(조건 5)로 정한다. 버리는 것: "1% 미만" 같은 임계값. 임계값은 사업 판단이므로 코드가 정하지 않는다. 필요하면 Owner가 별도 결정한다.
 - 적자 폭의 증감은 말하지 않는다(조건 3, v1 규칙 7).
 - 기준 영업이익이 0이면 전환 문장을 만들지 않는다(v1 규칙 7, RPL-327 F2).
@@ -143,12 +144,12 @@
 
 | `status` | 지금(코드 전용) | AI 연결 후 | `text` |
 | --- | --- | --- | --- |
-| `GENERATED` | 최상위 `status`가 `OK`이고 머리문장이 만들어지며 분석 문장(`FACT`·`INTERPRETATION`)이 하나 이상 | 같음 | `sections`를 이은 문자열 |
+| `GENERATED` | 최상위 `status`가 `OK`이고 머리문장이 만들어지며 머리문장·출처를 뺀 분석 문장(`FACT`의 금액·이익률·증감, `INTERPRETATION`)이 하나 이상(v1 규칙 8, `EarningsInterpretation.kt:176`) | 같음 | `sections`를 이은 문자열 |
 | `SKIPPED` | 최상위 `status`가 `OK`가 아님(`PARTIAL` 포함, 현재 코드 기준) 또는 `DATA_SOURCE_NOT_CONFIGURED` | 같음 | `null` (`UNKNOWN`도 없음) |
-| `UNAVAILABLE` | 생성기가 예외를 던져 문장을 만들지 못함(현재 `EarningsInterpretation.kt:161`의 `null` 경로) | 모델 호출 실패·빈 응답·20초 예산 초과(6절) | `UNKNOWN` 문장이 있으면 그 문장, 없으면 `null` |
-| `OMITTED_NUMERIC_MISMATCH` | 분석 문장이 하나도 없거나, 기간 머리문장을 만들 수 없음(v1 규칙 5) | 같음 | 위와 같은 규칙 |
-| `OMITTED_POLICY_VIOLATION` | **발생하지 않는다**(모델 미호출). 코드 틀 목록과 맞지 않는 값이 들어오면 이 상태로 버린다 | 모델이 허용 목록 밖 ID, 중복, 빈 목록을 낼 때 | 위와 같은 규칙 |
-| `OMITTED_QUOTA` (제안) | **발생하지 않는다**(AI 미연결) | AI 일일 100회 상한 초과(5절) | 위와 같은 규칙 |
+| `UNAVAILABLE` | 생성기가 예외를 던져 문장을 만들지 못함(현재 `EarningsInterpretation.kt:161`의 `null` 경로) | 모델 호출 실패·빈 응답·20초 예산 초과(6절) | `null` |
+| `OMITTED_NUMERIC_MISMATCH` | 머리문장·출처를 뺀 분석 문장이 하나도 없거나, 기간 머리문장을 만들 수 없음(v1 규칙 5) | 같음 | `null` |
+| `OMITTED_POLICY_VIOLATION` | **정상 경로에서는 발생하지 않는다**(모델 미호출, 방어용). 코드 틀 목록과 맞지 않는 값이 들어오면 이 상태로 버린다 | 모델이 허용 목록 밖 ID, 중복, 빈 목록을 낼 때 | `null` |
+| `OMITTED_QUOTA` (제안) | **발생하지 않는다**(AI 미연결) | AI 일일 100회 상한 초과(5절) | `null` |
 
 - `OMITTED_POLICY_VIOLATION`의 의미 변화: v1에서는 "모델 선택이 허용 목록 밖"이었다. v2에서는 모델이 없으므로 **코드 틀 검증 실패**(정상 경로에서는 없음)와 AI 재연결 후의 **모델 출력 검증 실패**로 나뉜다.
 - `UNAVAILABLE`의 의미 변화: v1에서는 "모델 호출 실패"였다. v2 코드 전용 상태에서는 생성기 예외다. AI 재연결 후에는 모델 호출 실패와 예산 초과가 된다.
@@ -172,7 +173,7 @@
 - 적재 코드와 `DartCompanyCodeMap` 주입은 **구현됨**(1절). 이 항목의 "적재 로직이 필요하다"는 v2 초안의 표현은 폐기한다.
 - **남은 선행 조건**: 리소스 파일 `finance/dart/corp-codes.tsv`에 실제 상장사 항목을 넣는 것이다. 지금은 헤더만 있다. 파일 생성은 `scripts/dart/refresh-corp-codes.sh`로 하며, 실행은 **NOT_RUN**이다(DART 키 필요).
 - 이 데이터가 없으면 질문 파서가 맞아도 모든 요청이 `UNKNOWN_COMPANY`로 끝난다. 데이터 적재는 파서 연결 PR보다 먼저 또는 함께 끝나야 한다.
-- 매핑 형식 검증은 현재 코드를 유지한다(종목코드 6자리, 고유번호 8자리 숫자. `DartEarningsTool.kt:26-29`).
+- 매핑 형식 검증은 현재 코드를 유지한다(종목코드 6자리, 고유번호 8자리 숫자. `DartEarningsTool.kt:40-41`).
 
 ## 4. Finance → Shared AI 호출 (결정 C)
 
@@ -271,7 +272,7 @@ v1은 "결과가 없을 때 `current`, `previousQuarter`, `priorYear`, `metrics`
 - 비정상 상태에서도 `current`는 `emptyFigures`로 만든 객체다. `rejected`·`assemble`은 항상 `currency="KRW"`, `disclosureStatus="CONFIRMED"`, `retrievedAtKst`를 채운다.
 - `current`가 사용 불가 상태이면 직전 분기·전년 동기는 조회하지 않아 `null`이다(`DartEarningsTool.kt:79-81`).
 - FE는 "결과 없음"을 `current == null`로 판단하지 않는다. 최상위 `status`와 `current.status`로 판단한다.
-- `interpretation`은 항상 객체다. `OK`가 아니면 `SKIPPED`, `text = null`이다(`DartEarningsQueryService.kt:54-58`). 2.5절의 규칙은 `OK`가 아닌 경우에도 `UNKNOWN`이 있으면 `text`를 채운다. 비교 건너뜀은 `OK` 응답에서만 생기므로 실제로 충돌하지 않는다.
+- `interpretation`은 항상 객체다. `OK`가 아니면 `SKIPPED`, `text = null`이다(`DartEarningsQueryService.kt:54-58`). `GENERATED`가 아니면 `sections = []`, `text = null`이다(2.1절). 비교 건너뜀은 `comparisons`로만 드러난다.
 - v1의 `DATA_SOURCE_NOT_CONFIGURED` 예시(v1 81~95행)는 `currency`·`disclosureStatus`·`retrievedAtKst`·`metrics`를 `null`로 낸다. 이 정정과 일치한다.
 
 ## 10. 캐시 키에 모델 버전 추가 (v1 "2단계" 항목 → v2 요구)
