@@ -2,7 +2,8 @@ name: Finance DEV release PR validation
 
 on:
   pull_request:
-    branches: [main]
+    # dev: 배포 브랜치 PR. main: 이 PR처럼 base가 main인 PR도 검증되도록 유지.
+    branches: [dev, main]
 
 
 permissions:
