@@ -1,0 +1,25 @@
+name: PR Spec Advisory
+
+# 경고 전용 검사: PR 본문의 Spec·Jira 표기만 확인한다. 실패로 PR을 막지 않는다 (RPL-272).
+on:
+  pull_request:
+    types: [opened, edited, synchronize, reopened]
+
+permissions:
+  contents: read
+
+jobs:
+  spec-advisory:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Check Spec and Jira markers (advisory)
+        env:
+          PR_TITLE: ${{ github.event.pull_request.title }}
+          PR_BODY: ${{ github.event.pull_request.body }}
+        run: bash scripts/ci/pr-spec-advisory.sh
