@@ -1,20 +1,10 @@
 package labs.ranikun.finance.journal.application
 
 import labs.ranikun.finance.identity.application.CurrentUserPort
-import labs.ranikun.finance.identity.application.IdentityUserId
 import org.springframework.stereotype.Service
 import java.time.Instant
 import java.time.LocalDateTime
 import java.util.UUID
-
-interface JournalReadStore {
-
-    fun findDetail(owner: IdentityUserId, journalId: UUID): JournalDetailRecord?
-
-    fun findStudyOpenQuestions(owner: IdentityUserId, journalId: UUID): List<String>
-
-    fun findList(owner: IdentityUserId, cursor: JournalCursor?, limitPlusOne: Int, type: String? = null): List<JournalListRecord>
-}
 
 data class JournalDetailRecord(
     val journalId: UUID,
