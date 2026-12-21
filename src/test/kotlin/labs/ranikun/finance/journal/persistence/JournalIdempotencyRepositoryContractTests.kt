@@ -1,10 +1,12 @@
 package labs.ranikun.finance.journal.persistence
 
 import labs.ranikun.finance.identity.application.IdentityUserId
+import labs.ranikun.finance.journal.application.JournalIdempotencyConstraintViolationDetector
 import labs.ranikun.finance.journal.domain.JournalIdempotencyRepository
 import org.assertj.core.api.Assertions.assertThat
 import org.assertj.core.api.Assertions.assertThatThrownBy
 import org.junit.jupiter.api.Test
+import org.springframework.dao.DataIntegrityViolationException
 import java.time.Instant
 import java.util.UUID
 
@@ -62,9 +64,13 @@ abstract class JournalIdempotencyRepositoryContractTests {
         seedJournal(secondId)
         repository.save(owner, operation, "contract-dup", fingerprint, firstId, createdAt)
 
+        // 실제 복구 경로(JournalCreateApplicationService)와 같은 의미로 확인한다:
+        // 예외는 DataIntegrityViolationException이고, namespace 유일 제약 위반으로 식별되어야 한다.
         assertThatThrownBy {
             repository.save(owner, operation, "contract-dup", fingerprint, secondId, createdAt)
-        }.isInstanceOf(RuntimeException::class.java)
+        }.isInstanceOfSatisfying(DataIntegrityViolationException::class.java) { exception ->
+            assertThat(JournalIdempotencyConstraintViolationDetector().isNamespaceUniqueViolation(exception)).isTrue()
+        }
 
         assertThat(repository.find(owner, operation, "contract-dup")!!.journalId).isEqualTo(firstId)
     }
