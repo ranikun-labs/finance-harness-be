@@ -1,16 +1,17 @@
 package labs.ranikun.finance.journal.persistence
 
 import labs.ranikun.finance.identity.application.IdentityUserId
-import labs.ranikun.finance.journal.application.JournalIdempotencyRecord
-import labs.ranikun.finance.journal.application.JournalIdempotencyStore
+import labs.ranikun.finance.journal.domain.JournalIdempotencyRecord
+import labs.ranikun.finance.journal.domain.JournalIdempotencyRepository
 import org.springframework.stereotype.Repository
 import java.time.Instant
 import java.util.UUID
 
+/** JPA(Spring Data) 리포지토리를 감싸 [JournalIdempotencyRepository] 포트를 구현하는 어댑터. */
 @Repository
-class JpaJournalIdempotencyStore(
+class JpaJournalIdempotencyRepositoryAdapter(
     private val repository: JournalIdempotencyRecordJpaRepository,
-) : JournalIdempotencyStore {
+) : JournalIdempotencyRepository {
 
     override fun find(
         owner: IdentityUserId,

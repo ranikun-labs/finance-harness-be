@@ -2,8 +2,8 @@ package labs.ranikun.finance.journal.web
 
 import labs.ranikun.finance.TestcontainersConfiguration
 import labs.ranikun.finance.identity.application.IdentityUserId
-import labs.ranikun.finance.journal.application.JournalIdempotencyRecord
-import labs.ranikun.finance.journal.application.JournalIdempotencyStore
+import labs.ranikun.finance.journal.domain.JournalIdempotencyRecord
+import labs.ranikun.finance.journal.domain.JournalIdempotencyRepository
 import org.assertj.core.api.Assertions.assertThat
 import org.junit.jupiter.api.BeforeEach
 import org.junit.jupiter.api.Test
@@ -100,13 +100,13 @@ class FailOnceIdempotencyStoreTestConfiguration {
     @Bean
     @Primary
     fun failOnceIdempotencyStore(
-        @Qualifier("jpaJournalIdempotencyStore") delegate: JournalIdempotencyStore,
+        @Qualifier("jpaJournalIdempotencyRepositoryAdapter") delegate: JournalIdempotencyRepository,
     ): FailOnceIdempotencyStore = FailOnceIdempotencyStore(delegate)
 }
 
 class FailOnceIdempotencyStore(
-    private val delegate: JournalIdempotencyStore,
-) : JournalIdempotencyStore {
+    private val delegate: JournalIdempotencyRepository,
+) : JournalIdempotencyRepository {
 
     @Volatile
     var failNextSave: Boolean = true

@@ -1,5 +1,6 @@
 package labs.ranikun.finance.journal.application
 
+import labs.ranikun.finance.journal.domain.JournalIdempotencyRepository
 import labs.ranikun.finance.identity.application.IdentityUserId
 import org.springframework.stereotype.Service
 import org.springframework.transaction.annotation.Transactional
@@ -17,7 +18,7 @@ class IdempotencyKeyReusedException : RuntimeException(
 class JournalCreateTransactionalAttempt(
     private val journalIdGenerator: JournalIdGenerator,
     private val journalStore: JournalStore,
-    private val idempotencyStore: JournalIdempotencyStore,
+    private val idempotencyStore: JournalIdempotencyRepository,
     private val clock: Clock,
     private val lifecycle: JournalLifecycleService,
 ) {

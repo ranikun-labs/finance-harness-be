@@ -4,7 +4,9 @@ import labs.ranikun.finance.TestcontainersConfiguration
 import labs.ranikun.finance.identity.application.IdentityUserId
 import labs.ranikun.finance.identity.web.FinanceTrustedContextFilter
 import labs.ranikun.finance.journal.application.*
-import labs.ranikun.finance.journal.persistence.JpaJournalIdempotencyStore
+import labs.ranikun.finance.journal.persistence.JpaJournalIdempotencyRepositoryAdapter
+import labs.ranikun.finance.journal.domain.JournalIdempotencyRecord
+import labs.ranikun.finance.journal.domain.JournalIdempotencyRepository
 import org.assertj.core.api.Assertions.assertThat
 import org.junit.jupiter.api.BeforeEach
 import org.junit.jupiter.api.Test
@@ -164,9 +166,9 @@ class JournalLifecycleIntegrationTests {
     }
 
     @TestConfiguration class GateConfiguration {
-        @Bean @Primary fun gatedStore(delegate: JpaJournalIdempotencyStore)=GatedIdempotencyStore(delegate)
+        @Bean @Primary fun gatedStore(delegate: JpaJournalIdempotencyRepositoryAdapter)=GatedIdempotencyStore(delegate)
     }
-    class GatedIdempotencyStore(private val delegate: JpaJournalIdempotencyStore): JournalIdempotencyStore by delegate {
+    class GatedIdempotencyStore(private val delegate: JpaJournalIdempotencyRepositoryAdapter): JournalIdempotencyRepository by delegate {
         @Volatile var enabled=false
         var firstRead=CountDownLatch(1)
         var release=CountDownLatch(1)
