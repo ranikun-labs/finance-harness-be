@@ -1,5 +1,7 @@
 package labs.ranikun.finance.journal.application
 
+import labs.ranikun.finance.journal.domain.JournalIdempotencyRecord
+import labs.ranikun.finance.journal.domain.JournalIdempotencyRepository
 import labs.ranikun.finance.identity.application.CurrentUserPort
 import labs.ranikun.finance.identity.application.IdentityUserId
 import org.assertj.core.api.Assertions.assertThat
@@ -102,7 +104,7 @@ class JournalCreateApplicationServiceTests {
         }
     }
 
-    private class RecordingIdempotencyStore : JournalIdempotencyStore {
+    private class RecordingIdempotencyStore : JournalIdempotencyRepository {
         override fun find(
             owner: IdentityUserId,
             operation: String,

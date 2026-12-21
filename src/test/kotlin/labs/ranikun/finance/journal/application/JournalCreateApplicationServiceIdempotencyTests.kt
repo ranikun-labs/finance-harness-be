@@ -1,5 +1,7 @@
 package labs.ranikun.finance.journal.application
 
+import labs.ranikun.finance.journal.domain.JournalIdempotencyRecord
+import labs.ranikun.finance.journal.domain.JournalIdempotencyRepository
 import labs.ranikun.finance.identity.application.CurrentUserPort
 import labs.ranikun.finance.identity.application.IdentityUserId
 import labs.ranikun.finance.journal.domain.JournalAction
@@ -104,7 +106,7 @@ class JournalCreateApplicationServiceIdempotencyTests {
     private class RacingIdempotencyStore(
         private val failureConstraint: String,
         private val winner: JournalIdempotencyRecord,
-    ) : JournalIdempotencyStore {
+    ) : JournalIdempotencyRepository {
         var findCalls = 0
 
         override fun find(

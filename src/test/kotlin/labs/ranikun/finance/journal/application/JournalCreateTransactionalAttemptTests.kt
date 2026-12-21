@@ -1,5 +1,7 @@
 package labs.ranikun.finance.journal.application
 
+import labs.ranikun.finance.journal.domain.JournalIdempotencyRecord
+import labs.ranikun.finance.journal.domain.JournalIdempotencyRepository
 import labs.ranikun.finance.identity.application.IdentityUserId
 import labs.ranikun.finance.journal.domain.JournalAction
 import org.assertj.core.api.Assertions.assertThat
@@ -86,7 +88,7 @@ class JournalCreateTransactionalAttemptTests {
     private fun attempt(
         generator: JournalIdGenerator,
         journalStore: JournalStore,
-        idempotencyStore: JournalIdempotencyStore,
+        idempotencyStore: JournalIdempotencyRepository,
     ): JournalCreateTransactionalAttempt = JournalCreateTransactionalAttempt(
         journalIdGenerator = generator,
         journalStore = journalStore,
@@ -116,7 +118,7 @@ class JournalCreateTransactionalAttemptTests {
 
     private class RecordingIdempotencyStore(
         private val existing: JournalIdempotencyRecord?,
-    ) : JournalIdempotencyStore {
+    ) : JournalIdempotencyRepository {
         var saveCalls = 0
         var savedOwner: IdentityUserId? = null
         var savedKey: String? = null
