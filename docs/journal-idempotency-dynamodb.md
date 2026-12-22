@@ -34,6 +34,8 @@ PostgreSQL(JPA)이 기준 구현으로 남고, 두 어댑터는 같은 포트 �
 - 취소 사유 해석(항목 0=본문, 1=기록): 기록 `ConditionalCheckFailed`는 동시 패자이므로 `JournalIdempotencyNamespaceViolationException`이다(서비스가 승자를 복구한다).
   본문 `ConditionalCheckFailed`는 journalId 충돌이다(일반 실패). `TransactionConflict`는 승자가 보이면 패자, 아니면 일시 실패다. `ThrottlingError`는 일시 실패다.
 - 항목 크기: 본문 최대는 `JournalConstraints`(reasoning 4000자, keyContent 6000자, 질문 10개×500자)로 약 수십 KB라 400KB 한도 안에 든다.
+- 저장 형식: `type`은 `JournalType.wireValue`(investment·study), `occurredAt`은 UTC 고정 자릿수(마이크로초), `occurredLocalAt`은 로컬 고정 자릿수 문자열이다. 데이터가 없는 지금 통일했다.
+- journalId 유일성은 소유자 파티션 안에서만 보장한다. 파티션이 다르면 같은 id가 공존할 수 있다(서버 생성 UUIDv7이라 실제 충돌은 드물다).
 - 민감 필드(reasoning, keyContent, openQuestions, title)는 **평문**으로 저장한다. PostgreSQL 기존 수준과 같고, 암호화는 RPL-424에서 다룬다.
 - JPA 쪽 보강: `JpaJournalStore`는 같은 journalId 행이 있으면 `save`(merge)가 덮어쓰지 않도록 먼저 확인해 실패시킨다(트랜잭션 롤백).
 

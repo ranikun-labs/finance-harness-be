@@ -21,6 +21,8 @@ import java.time.Instant
 import java.time.LocalDateTime
 import java.util.UUID
 import java.util.concurrent.Callable
+import java.util.concurrent.ConcurrentLinkedQueue
+import java.util.concurrent.CountDownLatch
 import java.util.concurrent.Executors
 
 /**
@@ -48,6 +50,9 @@ abstract class JournalCreateUnitPortContractTests {
 
     /** 저널을 삭제 상태로 만든다(삭제 기능은 이 PR 범위 밖이므로 구현별 원시 쓰기로 만든다). */
     protected abstract fun markDeleted(journalId: UUID)
+
+    /** 다음 한 번의 멱등성 기록 쓰기가 실패하도록 구현별로 준비한다(본문 쓰기 뒤의 기록 쪽 실패를 재현한다). */
+    protected abstract fun failNextRecordWrite()
 
     private val owner = IdentityUserId("tck-user-a")
     private val fingerprint = "v1:sha256:${"a".repeat(64)}"
@@ -123,24 +128,50 @@ abstract class JournalCreateUnitPortContractTests {
     }
 
     @Test
+    fun midFailureOnRecordSideLeavesNeitherBodyNorRecord() {
+        // 본문 쓰기는 지나갔지만 멱등성 기록 쓰기가 실패하는 경우도 둘 다 없어야 한다.
+        setJournalIdSource { secondId }
+        failNextRecordWrite()
+
+        assertThatThrownBy { port.create(request("tck-record-half", fingerprint)) }
+            .isInstanceOf(RuntimeException::class.java)
+
+        assertThat(journalBodyExists(secondId)).isFalse()
+        assertThat(idempotency.find(owner, JOURNAL_CREATE_OPERATION, "tck-record-half")).isNull()
+
+        // 실패 뒤 같은 요청을 다시 보내면 정상 생성돼야 한다(부분 상태가 남지 않았다는 뜻).
+        setJournalIdSource { firstId }
+        assertThat(port.create(request("tck-record-half", fingerprint))).isEqualTo(JournalCreateUnitResult.Created(firstId))
+    }
+
+    @Test
     fun concurrentSameKeyHasExactlyOneCreatedAndLosersConvergeOnWinner() {
-        setJournalIdSource { UUID.randomUUID() }
+        val issued = ConcurrentLinkedQueue<UUID>()
+        setJournalIdSource { UUID.randomUUID().also { issued.add(it) } }
         val threads = 6
+        val start = CountDownLatch(1)
         val executor = Executors.newFixedThreadPool(threads)
         try {
-            val outcomes = (1..threads).map {
+            val futures = (1..threads).map {
                 executor.submit(Callable<Any> {
+                    start.await()
                     try {
                         port.create(request("tck-race", fingerprint))
                     } catch (exception: Throwable) {
                         exception
                     }
                 })
-            }.map { it.get() }
+            }
+            start.countDown()
+            val outcomes = futures.map { it.get() }
 
             val created = outcomes.filterIsInstance<JournalCreateUnitResult.Created>()
             assertThat(created).hasSize(1)
             val winner = created.single().journalId
+            // 본문만 남는 비원자 구현을 잡는다: 만들려던 id 중 승자 본문만 있어야 한다.
+            val bodies = issued.filter { journalBodyExists(it) }
+            assertThat(bodies).containsExactly(winner)
+            assertThat(idempotency.find(owner, JOURNAL_CREATE_OPERATION, "tck-race")!!.journalId).isEqualTo(winner)
             val detector = JournalIdempotencyConstraintViolationDetector()
             outcomes.filter { it !is JournalCreateUnitResult.Created }.forEach { outcome ->
                 when (outcome) {

@@ -6,6 +6,7 @@ import labs.ranikun.finance.journal.application.JournalCreateUnitPort
 import labs.ranikun.finance.journal.application.JournalIdGenerator
 import labs.ranikun.finance.journal.domain.JournalIdempotencyRepository
 import org.springframework.beans.factory.annotation.Autowired
+import org.springframework.beans.factory.annotation.Qualifier
 import org.springframework.boot.test.context.SpringBootTest
 import org.springframework.boot.test.context.TestConfiguration
 import org.springframework.context.annotation.Bean
@@ -13,6 +14,7 @@ import org.springframework.context.annotation.Import
 import org.springframework.context.annotation.Primary
 import org.springframework.jdbc.core.JdbcTemplate
 import org.springframework.test.context.ActiveProfiles
+import java.time.Instant
 import java.util.UUID
 
 /**
@@ -36,6 +38,9 @@ class JpaJournalCreateUnitPortContractIntegrationTests : JournalCreateUnitPortCo
     @Autowired
     lateinit var idGenerator: ControllableJournalIdGenerator
 
+    @Autowired
+    lateinit var recordFailure: ArmedRecordFailure
+
     override val port: JournalCreateUnitPort get() = createUnitPort
     override val idempotency: JournalIdempotencyRepository get() = idempotencyRepository
 
@@ -45,6 +50,10 @@ class JpaJournalCreateUnitPortContractIntegrationTests : JournalCreateUnitPortCo
         jdbcTemplate.update("DELETE FROM study_journals")
         jdbcTemplate.update("DELETE FROM investment_journals")
         jdbcTemplate.update("DELETE FROM journals")
+    }
+
+    override fun failNextRecordWrite() {
+        recordFailure.armed = true
     }
 
     override fun setJournalIdSource(next: () -> UUID) {
@@ -68,10 +77,41 @@ class JpaJournalCreateUnitPortContractIntegrationTests : JournalCreateUnitPortCo
         override fun generate(): UUID = source()
     }
 
+    /** 무장되면 다음 기록 저장을 본문 저장 뒤에 실패시킨다. 그래야 롤백으로 본문이 사라지는지 본다. */
+    class ArmedRecordFailure {
+        @Volatile
+        var armed = false
+    }
+
     @TestConfiguration
     class ControllableIdConfiguration {
         @Bean
         @Primary
         fun controllableJournalIdGenerator(): ControllableJournalIdGenerator = ControllableJournalIdGenerator()
+
+        @Bean
+        fun armedRecordFailure(): ArmedRecordFailure = ArmedRecordFailure()
+
+        @Bean
+        @Primary
+        fun failingOnceIdempotencyRepository(
+            @Qualifier("jpaJournalIdempotencyRepositoryAdapter") delegate: JournalIdempotencyRepository,
+            armed: ArmedRecordFailure,
+        ): JournalIdempotencyRepository = object : JournalIdempotencyRepository by delegate {
+            override fun save(
+                owner: IdentityUserId,
+                operation: String,
+                idempotencyKey: String,
+                requestFingerprint: String,
+                journalId: UUID,
+                createdAt: Instant,
+            ) {
+                if (armed.armed) {
+                    armed.armed = false
+                    throw IllegalStateException("injected record-side failure")
+                }
+                delegate.save(owner, operation, idempotencyKey, requestFingerprint, journalId, createdAt)
+            }
+        }
     }
 }

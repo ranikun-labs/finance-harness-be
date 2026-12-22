@@ -9,6 +9,7 @@ import labs.ranikun.finance.journal.application.JournalCreateUnitResult
 import labs.ranikun.finance.journal.application.JournalDeletedException
 import labs.ranikun.finance.journal.application.JournalIdGenerator
 import labs.ranikun.finance.journal.domain.JournalIdempotencyRecord
+import labs.ranikun.finance.journal.domain.JournalType
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty
 import org.springframework.dao.DataAccessResourceFailureException
 import org.springframework.dao.TransientDataAccessResourceException
@@ -24,6 +25,7 @@ import software.amazon.awssdk.services.dynamodb.model.TransactWriteItemsRequest
 import software.amazon.awssdk.services.dynamodb.model.TransactionCanceledException
 import java.time.Clock
 import java.time.Instant
+import java.time.format.DateTimeFormatter
 import java.time.temporal.ChronoUnit
 import java.util.UUID
 
@@ -37,6 +39,8 @@ const val JOURNAL_CREATE_UNIT_DYNAMODB_ENABLED = "enabled"
  * - 본문: SK `JOURNAL#<journalId>`. 속성: journalId, identityUserId, type, occurredAt, occurredLocalAt,
  *   occurredTimeZone, createdAt, updatedAt, revision(0), 그리고 유형별 필드
  *   (INVESTMENT: assetName, action, reasoning, emotion?; STUDY: title, keyContent, openQuestions[L]).
+ *   type은 [JournalType.wireValue], 시각은 DynamoDB 쪽 고정 자릿수 문자열(마이크로초, UTC)로 쓴다.
+ *   journalId 유일성은 소유자(파티션) 범위 안에서만 보장된다. 파티션이 다르면 같은 id가 공존할 수 있다.
  *   삭제 표시는 `deletedAt` 속성이다. 이 PR에서는 삭제를 쓰지 않는다.
  * - 멱등성 기록: [DynamoDbJournalIdempotencyRepositoryAdapter]와 같은 키·속성.
  *
@@ -190,8 +194,8 @@ class DynamoDbJournalCreateUnitAdapter(
         val common = journalKey(owner, journalId) + mapOf(
             ATTR_JOURNAL_ID to s(journalId.toString()),
             ATTR_IDENTITY_USER_ID to s(owner.value),
-            ATTR_OCCURRED_AT to s(time.occurredAt.truncatedTo(ChronoUnit.MICROS).toString()),
-            ATTR_OCCURRED_LOCAL_AT to s(time.occurredLocalAt.truncatedTo(ChronoUnit.MICROS).toString()),
+            ATTR_OCCURRED_AT to s(CREATED_AT_FORMAT.format(time.occurredAt)),
+            ATTR_OCCURRED_LOCAL_AT to s(LOCAL_TIME_FORMAT.format(time.occurredLocalAt)),
             ATTR_OCCURRED_TIME_ZONE to s(time.occurredTimeZone),
             ATTR_CREATED_AT to s(CREATED_AT_FORMAT.format(now)),
             ATTR_UPDATED_AT to s(CREATED_AT_FORMAT.format(now)),
@@ -199,14 +203,14 @@ class DynamoDbJournalCreateUnitAdapter(
         )
         val typed = when (command) {
             is JournalCreateCommand.Investment -> mapOf(
-                ATTR_TYPE to s(INVESTMENT_TYPE),
+                ATTR_TYPE to s(JournalType.INVESTMENT.wireValue),
                 ATTR_ASSET_NAME to s(command.assetName),
                 ATTR_ACTION to s(command.action.wireValue),
                 ATTR_REASONING to s(command.reasoning),
             ) + listOfNotNull(command.emotion?.let { ATTR_EMOTION to s(it.wireValue) }).toMap()
 
             is JournalCreateCommand.Study -> mapOf(
-                ATTR_TYPE to s(STUDY_TYPE),
+                ATTR_TYPE to s(JournalType.STUDY.wireValue),
                 ATTR_TITLE to s(command.title),
                 ATTR_KEY_CONTENT to s(command.keyContent),
                 ATTR_OPEN_QUESTIONS to AttributeValue.builder()
@@ -238,8 +242,6 @@ class DynamoDbJournalCreateUnitAdapter(
         const val ATTR_KEY_CONTENT = "keyContent"
         const val ATTR_OPEN_QUESTIONS = "openQuestions"
 
-        private const val INVESTMENT_TYPE = "INVESTMENT"
-        private const val STUDY_TYPE = "STUDY"
         private const val BODY_INDEX = 0
         private const val RECORD_INDEX = 1
         private const val CONDITIONAL_CHECK_FAILED = "ConditionalCheckFailed"
@@ -249,6 +251,7 @@ class DynamoDbJournalCreateUnitAdapter(
         private const val MESSAGE_TRANSIENT_CONFLICT = "Journal create DynamoDB transaction conflicted with another write."
 
         private val CREATED_AT_FORMAT = DynamoDbJournalIdempotencyRepositoryAdapter.CREATED_AT_FORMAT
+        private val LOCAL_TIME_FORMAT: DateTimeFormatter = DateTimeFormatter.ofPattern("uuuu-MM-dd'T'HH:mm:ss.SSSSSS")
 
         internal fun idemKeyOf(owner: IdentityUserId, idempotencyKey: String): Map<String, AttributeValue> = mapOf(
             DynamoDbJournalIdempotencyRepositoryAdapter.ATTR_PK to AttributeValue.builder()
