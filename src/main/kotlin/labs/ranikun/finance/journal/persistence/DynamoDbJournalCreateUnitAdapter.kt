@@ -1,0 +1,267 @@
+package labs.ranikun.finance.journal.persistence
+
+import labs.ranikun.finance.identity.application.IdentityUserId
+import labs.ranikun.finance.journal.application.JOURNAL_CREATE_OPERATION
+import labs.ranikun.finance.journal.application.JournalCreateCommand
+import labs.ranikun.finance.journal.application.JournalCreateUnitPort
+import labs.ranikun.finance.journal.application.JournalCreateUnitRequest
+import labs.ranikun.finance.journal.application.JournalCreateUnitResult
+import labs.ranikun.finance.journal.application.JournalDeletedException
+import labs.ranikun.finance.journal.application.JournalIdGenerator
+import labs.ranikun.finance.journal.domain.JournalIdempotencyRecord
+import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty
+import org.springframework.dao.DataAccessResourceFailureException
+import org.springframework.dao.TransientDataAccessResourceException
+import org.springframework.stereotype.Component
+import software.amazon.awssdk.core.exception.SdkException
+import software.amazon.awssdk.services.dynamodb.DynamoDbClient
+import software.amazon.awssdk.services.dynamodb.model.AttributeValue
+import software.amazon.awssdk.services.dynamodb.model.CancellationReason
+import software.amazon.awssdk.services.dynamodb.model.GetItemRequest
+import software.amazon.awssdk.services.dynamodb.model.Put
+import software.amazon.awssdk.services.dynamodb.model.TransactWriteItem
+import software.amazon.awssdk.services.dynamodb.model.TransactWriteItemsRequest
+import software.amazon.awssdk.services.dynamodb.model.TransactionCanceledException
+import java.time.Clock
+import java.time.Instant
+import java.time.temporal.ChronoUnit
+import java.util.UUID
+
+const val JOURNAL_CREATE_UNIT_DYNAMODB_PREFIX = "finance.journal.create-unit.dynamodb"
+const val JOURNAL_CREATE_UNIT_DYNAMODB_ENABLED = "enabled"
+
+/**
+ * [JournalCreateUnitPort]의 DynamoDB 구현. 저널 본문 항목과 멱등성 기록 항목을 TransactWriteItems 한 번으로 쓴다.
+ *
+ * 항목 설계(같은 테이블, 같은 소유자 파티션 `USER#<owner>`, 멱등성 기록은 `IDEM#...`):
+ * - 본문: SK `JOURNAL#<journalId>`. 속성: journalId, identityUserId, type, occurredAt, occurredLocalAt,
+ *   occurredTimeZone, createdAt, updatedAt, revision(0), 그리고 유형별 필드
+ *   (INVESTMENT: assetName, action, reasoning, emotion?; STUDY: title, keyContent, openQuestions[L]).
+ *   삭제 표시는 `deletedAt` 속성이다. 이 PR에서는 삭제를 쓰지 않는다.
+ * - 멱등성 기록: [DynamoDbJournalIdempotencyRepositoryAdapter]와 같은 키·속성.
+ *
+ * 트랜잭션 조건: 두 Put 모두 `attribute_not_exists(pk)`. 둘 중 하나라도 실패하면 아무것도 쓰이지 않는다.
+ * 취소 사유 해석(항목 순서: 0=본문, 1=멱등성 기록):
+ * - 멱등성 기록 `ConditionalCheckFailed`: 같은 키의 승자가 먼저 썼다 → [JournalIdempotencyNamespaceViolationException].
+ *   서비스가 기존 복구 경로로 승자를 찾는다(JPA 구현과 같은 전파 방식).
+ * - 본문 `ConditionalCheckFailed`: journalId 충돌(사실상 불가능). 아무것도 쓰이지 않았고 예외로 실패한다.
+ * - `TransactionConflict`: 같은 항목을 건 다른 트랜잭션과 겹침. 승자가 이미 기록됐으면 승자 패배로 처리하고,
+ *   아니면 일시 실패([TransientDataAccessResourceException])로 던져 호출자가 재시도하게 한다.
+ * - `ThrottlingError`·`ProvisionedThroughputExceeded`: 일시 실패.
+ *
+ * 응답 유실 재시도: 쓰기 전 같은 키를 ConsistentRead로 먼저 조회하므로, 앞선 시도가 커밋됐으면 Replayed가 된다.
+ * 트랜잭션 안에서 새 journalId를 만들기 때문에 자기 쓰기 판정은 별도로 두지 않는다.
+ *
+ * 민감 필드: reasoning·keyContent·openQuestions는 평문으로 저장한다. PostgreSQL 기존 저장 수준과 같고,
+ * 암호화는 이번 범위 밖이다(RPL-424 별도 설계).
+ *
+ * 조회·수정·삭제·회고는 아직 PostgreSQL을 읽는다. 따라서 이 어댑터는 명시 플래그가 켜졌을 때만 등록되며,
+ * 기본값은 꺼짐이다. 플래그를 켠 상태의 동시 패자 복구는 [labs.ranikun.finance.journal.application.JournalIdempotencyRecovery]가
+ * PostgreSQL 잠금을 거치므로 그 경로가 전환되기 전에는 운영·DEV에서 켜지 않는다.
+ * `store=dynamodb`와 함께 쓰여야 하며, DynamoDbClient 빈이 없으면 기동이 실패한다(fail-fast).
+ */
+@Component
+@ConditionalOnProperty(prefix = JOURNAL_CREATE_UNIT_DYNAMODB_PREFIX, name = [JOURNAL_CREATE_UNIT_DYNAMODB_ENABLED], havingValue = "true")
+class DynamoDbJournalCreateUnitAdapter(
+    private val client: DynamoDbClient,
+    private val properties: JournalIdempotencyDynamoDbProperties,
+    private val journalIdGenerator: JournalIdGenerator,
+    private val clock: Clock,
+) : JournalCreateUnitPort {
+
+    override fun create(request: JournalCreateUnitRequest): JournalCreateUnitResult {
+        val owner = request.owner
+        val existing = findRecord(owner, request.idempotencyKey)
+        if (existing != null) {
+            if (existing.requestFingerprint != request.requestFingerprint) {
+                return JournalCreateUnitResult.Conflict
+            }
+            requireActive(owner, existing.journalId)
+            return JournalCreateUnitResult.Replayed(existing.journalId)
+        }
+
+        val journalId = journalIdGenerator.generate()
+        val now = Instant.now(clock).truncatedTo(ChronoUnit.MICROS)
+        val journalItem = journalItem(owner, journalId, request.command, now)
+        val idempotencyItem = idemKeyOf(owner, request.idempotencyKey) + mapOf(
+            DynamoDbJournalIdempotencyRepositoryAdapter.ATTR_IDENTITY_USER_ID to s(owner.value),
+            DynamoDbJournalIdempotencyRepositoryAdapter.ATTR_OPERATION to s(JOURNAL_CREATE_OPERATION),
+            DynamoDbJournalIdempotencyRepositoryAdapter.ATTR_IDEMPOTENCY_KEY to s(request.idempotencyKey),
+            DynamoDbJournalIdempotencyRepositoryAdapter.ATTR_REQUEST_FINGERPRINT to s(request.requestFingerprint),
+            DynamoDbJournalIdempotencyRepositoryAdapter.ATTR_JOURNAL_ID to s(journalId.toString()),
+            DynamoDbJournalIdempotencyRepositoryAdapter.ATTR_CREATED_AT to s(CREATED_AT_FORMAT.format(now)),
+        )
+
+        val transaction = TransactWriteItemsRequest.builder()
+            .transactItems(
+                TransactWriteItem.builder().put(putIfAbsent(journalItem)).build(),
+                TransactWriteItem.builder().put(putIfAbsent(idempotencyItem)).build(),
+            )
+            .build()
+        try {
+            client.transactWriteItems(transaction)
+        } catch (exception: TransactionCanceledException) {
+            throw classifyCancellation(owner, request.idempotencyKey, exception)
+        } catch (exception: SdkException) {
+            throw translateDynamoDbFailure("create", exception)
+        }
+        return JournalCreateUnitResult.Created(journalId)
+    }
+
+    private fun findRecord(owner: IdentityUserId, idempotencyKey: String): JournalIdempotencyRecord? {
+        val item = try {
+            client.getItem(
+                GetItemRequest.builder()
+                    .tableName(properties.tableName)
+                    .key(idemKeyOf(owner, idempotencyKey))
+                    .consistentRead(true)
+                    .build(),
+            ).item()
+        } catch (exception: SdkException) {
+            throw translateDynamoDbFailure("find", exception)
+        }
+        if (item.isNullOrEmpty()) return null
+        return JournalIdempotencyRecord(
+            requestFingerprint = item.getValue(DynamoDbJournalIdempotencyRepositoryAdapter.ATTR_REQUEST_FINGERPRINT).s(),
+            journalId = UUID.fromString(item.getValue(DynamoDbJournalIdempotencyRepositoryAdapter.ATTR_JOURNAL_ID).s()),
+        )
+    }
+
+    /** 재생 전에 본문 항목을 확인한다. 삭제 표시가 있으면 재생하지 않고 예외로 알린다. */
+    private fun requireActive(owner: IdentityUserId, journalId: UUID) {
+        val item = try {
+            client.getItem(
+                GetItemRequest.builder()
+                    .tableName(properties.tableName)
+                    .key(journalKey(owner, journalId))
+                    .consistentRead(true)
+                    .build(),
+            ).item()
+        } catch (exception: SdkException) {
+            throw translateDynamoDbFailure("replay", exception)
+        }
+        if (item.isNullOrEmpty()) {
+            // 멱등성 기록은 있는데 본문이 없다. 두 항목은 한 트랜잭션으로만 쓰이므로 정상 경로에서는 일어나지 않는다.
+            throw IllegalStateException("Journal create record points to a missing journal body.")
+        }
+        if (item.containsKey(ATTR_DELETED_AT)) {
+            throw JournalDeletedException(journalId, item[ATTR_REVISION]?.n()?.toLong() ?: 0L)
+        }
+    }
+
+    private fun classifyCancellation(
+        owner: IdentityUserId,
+        idempotencyKey: String,
+        exception: TransactionCanceledException,
+    ): RuntimeException {
+        val reasons: List<String> = exception.cancellationReasons().map(CancellationReason::code)
+        val bodyReason = reasons.getOrNull(BODY_INDEX)
+        val recordReason = reasons.getOrNull(RECORD_INDEX)
+        return when {
+            recordReason == CONDITIONAL_CHECK_FAILED -> JournalIdempotencyNamespaceViolationException()
+            bodyReason == CONDITIONAL_CHECK_FAILED -> IllegalStateException("Journal id collided; nothing was written.")
+            recordReason == TRANSACTION_CONFLICT -> {
+                // 승자가 이미 기록됐으면 패자로 처리해 서비스가 승자를 찾게 한다. 아니면 재시도 가능한 일시 실패다.
+                if (findRecord(owner, idempotencyKey) != null) {
+                    JournalIdempotencyNamespaceViolationException()
+                } else {
+                    TransientDataAccessResourceException(MESSAGE_TRANSIENT_CONFLICT)
+                }
+            }
+            reasons.any { it in THROTTLING_REASONS } -> TransientDataAccessResourceException(MESSAGE_THROTTLED)
+            else -> DataAccessResourceFailureException("Journal create DynamoDB transaction was cancelled (code=TransactionCanceled).")
+        }
+    }
+
+    private fun putIfAbsent(item: Map<String, AttributeValue>): Put = Put.builder()
+        .tableName(properties.tableName)
+        .item(item)
+        .conditionExpression("attribute_not_exists(#pk)")
+        .expressionAttributeNames(mapOf("#pk" to DynamoDbJournalIdempotencyRepositoryAdapter.ATTR_PK))
+        .build()
+
+    private fun journalItem(
+        owner: IdentityUserId,
+        journalId: UUID,
+        command: JournalCreateCommand,
+        now: Instant,
+    ): Map<String, AttributeValue> {
+        val time = command.occurredAt
+        val common = journalKey(owner, journalId) + mapOf(
+            ATTR_JOURNAL_ID to s(journalId.toString()),
+            ATTR_IDENTITY_USER_ID to s(owner.value),
+            ATTR_OCCURRED_AT to s(time.occurredAt.truncatedTo(ChronoUnit.MICROS).toString()),
+            ATTR_OCCURRED_LOCAL_AT to s(time.occurredLocalAt.truncatedTo(ChronoUnit.MICROS).toString()),
+            ATTR_OCCURRED_TIME_ZONE to s(time.occurredTimeZone),
+            ATTR_CREATED_AT to s(CREATED_AT_FORMAT.format(now)),
+            ATTR_UPDATED_AT to s(CREATED_AT_FORMAT.format(now)),
+            ATTR_REVISION to AttributeValue.builder().n("0").build(),
+        )
+        val typed = when (command) {
+            is JournalCreateCommand.Investment -> mapOf(
+                ATTR_TYPE to s(INVESTMENT_TYPE),
+                ATTR_ASSET_NAME to s(command.assetName),
+                ATTR_ACTION to s(command.action.wireValue),
+                ATTR_REASONING to s(command.reasoning),
+            ) + listOfNotNull(command.emotion?.let { ATTR_EMOTION to s(it.wireValue) }).toMap()
+
+            is JournalCreateCommand.Study -> mapOf(
+                ATTR_TYPE to s(STUDY_TYPE),
+                ATTR_TITLE to s(command.title),
+                ATTR_KEY_CONTENT to s(command.keyContent),
+                ATTR_OPEN_QUESTIONS to AttributeValue.builder()
+                    .l(command.openQuestions.map { s(it) })
+                    .build(),
+            )
+        }
+        return common + typed
+    }
+
+    private fun s(value: String): AttributeValue = AttributeValue.builder().s(value).build()
+
+    companion object {
+        const val ATTR_JOURNAL_ID = "journalId"
+        const val ATTR_IDENTITY_USER_ID = "identityUserId"
+        const val ATTR_TYPE = "type"
+        const val ATTR_OCCURRED_AT = "occurredAt"
+        const val ATTR_OCCURRED_LOCAL_AT = "occurredLocalAt"
+        const val ATTR_OCCURRED_TIME_ZONE = "occurredTimeZone"
+        const val ATTR_CREATED_AT = "createdAt"
+        const val ATTR_UPDATED_AT = "updatedAt"
+        const val ATTR_REVISION = "revision"
+        const val ATTR_DELETED_AT = "deletedAt"
+        const val ATTR_ASSET_NAME = "assetName"
+        const val ATTR_ACTION = "action"
+        const val ATTR_REASONING = "reasoning"
+        const val ATTR_EMOTION = "emotion"
+        const val ATTR_TITLE = "title"
+        const val ATTR_KEY_CONTENT = "keyContent"
+        const val ATTR_OPEN_QUESTIONS = "openQuestions"
+
+        private const val INVESTMENT_TYPE = "INVESTMENT"
+        private const val STUDY_TYPE = "STUDY"
+        private const val BODY_INDEX = 0
+        private const val RECORD_INDEX = 1
+        private const val CONDITIONAL_CHECK_FAILED = "ConditionalCheckFailed"
+        private const val TRANSACTION_CONFLICT = "TransactionConflict"
+        private val THROTTLING_REASONS = setOf("ThrottlingError", "ProvisionedThroughputExceeded")
+        private const val MESSAGE_THROTTLED = "Journal create DynamoDB transaction was throttled."
+        private const val MESSAGE_TRANSIENT_CONFLICT = "Journal create DynamoDB transaction conflicted with another write."
+
+        private val CREATED_AT_FORMAT = DynamoDbJournalIdempotencyRepositoryAdapter.CREATED_AT_FORMAT
+
+        internal fun idemKeyOf(owner: IdentityUserId, idempotencyKey: String): Map<String, AttributeValue> = mapOf(
+            DynamoDbJournalIdempotencyRepositoryAdapter.ATTR_PK to AttributeValue.builder()
+                .s(DynamoDbJournalIdempotencyRepositoryAdapter.partitionKey(owner.value)).build(),
+            DynamoDbJournalIdempotencyRepositoryAdapter.ATTR_SK to AttributeValue.builder()
+                .s(DynamoDbJournalIdempotencyRepositoryAdapter.sortKey(JOURNAL_CREATE_OPERATION, idempotencyKey)).build(),
+        )
+
+        internal fun journalKey(owner: IdentityUserId, journalId: UUID): Map<String, AttributeValue> = mapOf(
+            DynamoDbJournalIdempotencyRepositoryAdapter.ATTR_PK to AttributeValue.builder()
+                .s(DynamoDbJournalIdempotencyRepositoryAdapter.partitionKey(owner.value)).build(),
+            DynamoDbJournalIdempotencyRepositoryAdapter.ATTR_SK to AttributeValue.builder()
+                .s("JOURNAL#$journalId").build(),
+        )
+    }
+}
