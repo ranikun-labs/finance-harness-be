@@ -15,6 +15,7 @@ import software.amazon.awssdk.services.dynamodb.model.CancellationReason
 import software.amazon.awssdk.services.dynamodb.model.ConditionalCheckFailedException
 import software.amazon.awssdk.services.dynamodb.model.TransactionCanceledException
 import software.amazon.awssdk.services.dynamodb.model.TransactionConflictException
+import software.amazon.awssdk.services.dynamodb.model.TransactionInProgressException
 import java.net.SocketTimeoutException
 import java.time.Duration
 import java.util.concurrent.ConcurrentHashMap
@@ -26,6 +27,7 @@ import java.util.concurrent.TimeUnit
  * - `ranikun.dynamodb.request.duration`: 호출 하나의 최종 결과와 걸린 시간. SDK 내부 재시도와 그 대기를 포함한다.
  * - `ranikun.dynamodb.request.retries`: SDK가 같은 호출을 다시 보낸 횟수. 나중에 성공한 호출의 재전송도 센다.
  * - `ranikun.dynamodb.conflict.retries`·`.exhausted`: 앱이 다른 쓰기에 져서 다시 판정한 횟수와, 끝까지 져서 포기한 건수.
+ * - `ranikun.dynamodb.batch.exhausted`: 호출은 성공했지만 못 읽은 키가 끝까지 남아 목록 요청이 실패한 건수.
  * - `ranikun.journal.idempotency.orphans`: 생성 멱등 기록이 가리킨 본문이 없는 건수.
  *
  * 태그는 유한한 값만 쓴다. 사용자·저널 ID, 키, 테이블 이름, 예외 메시지는 태그에도 로그에도 남기지 않는다.
@@ -40,18 +42,26 @@ class DynamoDbJournalMetrics(private val registry: MeterRegistry) : ExecutionInt
         .register(registry)
 
     init {
-        CONFLICT_OPERATIONS.forEach { exhausted(it) }
+        listOf("create", "edit", "transition", "append").forEach { exhausted("conflict", it) }
+        listOf(JOURNAL_LIST, RETROSPECTIVE_LIST).forEach { exhausted("batch", it) }
     }
 
     internal fun conflictRetried(operation: String) =
-        registry.counter("ranikun.dynamodb.conflict.retries", "operation", operation).increment()
+        safely { registry.counter("ranikun.dynamodb.conflict.retries", "operation", operation).increment() }
 
-    internal fun conflictExhausted(operation: String) = exhausted(operation).increment()
+    internal fun conflictExhausted(operation: String) = safely { exhausted("conflict", operation).increment() }
 
-    internal fun idempotencyOrphanFound() = orphans.increment()
+    internal fun batchExhausted(operation: String) = safely { exhausted("batch", operation).increment() }
 
-    private fun exhausted(operation: String): Counter =
-        registry.counter("ranikun.dynamodb.conflict.exhausted", "operation", operation)
+    internal fun idempotencyOrphanFound() = safely { orphans.increment() }
+
+    private fun exhausted(kind: String, operation: String): Counter =
+        registry.counter("ranikun.dynamodb.$kind.exhausted", "operation", operation)
+
+    /** 이미 저장된 쓰기나 정해진 오류 응답이 지표 기록 때문에 바뀌면 안 된다. */
+    private inline fun safely(record: () -> Unit) {
+        runCatching(record)
+    }
 
     override fun beforeExecution(context: Context.BeforeExecution, executionAttributes: ExecutionAttributes) {
         executionAttributes.putAttribute(CALL, Call())
@@ -71,8 +81,7 @@ class DynamoDbJournalMetrics(private val registry: MeterRegistry) : ExecutionInt
     private fun record(outcome: String, attributes: ExecutionAttributes) {
         val call = attributes.getAttribute(CALL) ?: return
         val operation = OPERATIONS[attributes.getAttribute(SdkExecutionAttribute.OPERATION_NAME)] ?: "other"
-        // 이미 저장된 쓰기가 지표 기록 때문에 실패로 바뀌면 안 된다.
-        runCatching {
+        safely {
             timers.computeIfAbsent(operation to outcome) {
                 Timer.builder("ranikun.dynamodb.request.duration")
                     .description("DynamoDB call time by final outcome, including SDK retries")
@@ -98,11 +107,16 @@ class DynamoDbJournalMetrics(private val registry: MeterRegistry) : ExecutionInt
         /** 지표를 붙이지 않은 어댑터용. 아무 데도 기록하지 않는다. */
         internal fun none() = DynamoDbJournalMetrics(CompositeMeterRegistry())
 
-        /** 조건 실패와 충돌은 정상 업무 흐름이라 오류(error)와 나눈다. */
+        internal const val JOURNAL_LIST = "journal_list"
+        internal const val RETROSPECTIVE_LIST = "retrospective_list"
+
+        /** 조건 실패와 충돌은 호출 하나만으로 실패가 아니라서 오류(error)와 나눈다. */
         internal fun outcomeOf(failure: Throwable): String = when {
             failure is ConditionalCheckFailedException -> "condition_failed"
             failure is TransactionConflictException -> "conflict"
             failure is TransactionCanceledException -> cancellationOutcome(failure.cancellationReasons().map(CancellationReason::code))
+            // SDK는 처리 중인 트랜잭션도 스로틀로 답한다. 결과를 모르는 상태라 용량 부족과 섞지 않는다.
+            failure is TransactionInProgressException -> "error"
             isDynamoDbThrottling(failure) -> "throttled"
             generateSequence(failure) { it.cause }.take(MAX_CAUSE_DEPTH).any(::isTimeout) -> "timeout"
             else -> "error"
@@ -120,7 +134,6 @@ class DynamoDbJournalMetrics(private val registry: MeterRegistry) : ExecutionInt
 
         private const val MAX_CAUSE_DEPTH = 16
         private val CALL = ExecutionAttribute<Call>("labs.ranikun.finance.dynamodb.call")
-        private val CONFLICT_OPERATIONS = listOf("edit", "transition", "append")
         private val OPERATIONS = mapOf(
             "GetItem" to "get_item",
             "BatchGetItem" to "batch_get_item",
