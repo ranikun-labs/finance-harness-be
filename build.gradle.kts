@@ -28,6 +28,9 @@ dependencies {
 	implementation("org.springframework.boot:spring-boot-starter-validation")
 	implementation("org.springframework.boot:spring-boot-starter-webmvc")
 	implementation("com.fasterxml.uuid:java-uuid-generator:5.2.0")
+	// DynamoDB 멱등성 어댑터(finance.journal.idempotency.store=dynamodb 일 때만 사용). identity·platform-services와 같은 BOM 2.60.3.
+	implementation(platform("software.amazon.awssdk:bom:2.60.3"))
+	implementation("software.amazon.awssdk:dynamodb")
 	implementation("org.flywaydb:flyway-database-postgresql")
 	implementation("org.jetbrains.kotlin:kotlin-reflect")
 	implementation("tools.jackson.module:jackson-module-kotlin")
