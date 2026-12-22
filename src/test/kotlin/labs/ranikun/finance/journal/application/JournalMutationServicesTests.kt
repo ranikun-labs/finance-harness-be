@@ -3,14 +3,14 @@ package labs.ranikun.finance.journal.application
 import labs.ranikun.finance.identity.application.CurrentUserPort
 import labs.ranikun.finance.identity.application.IdentityUserId
 import labs.ranikun.finance.journal.domain.JournalAction
+import labs.ranikun.finance.journal.persistence.InMemoryJournalDeletedListPort
 import labs.ranikun.finance.journal.persistence.InMemoryJournalMutationUnitPort
 import labs.ranikun.finance.journal.persistence.StoredJournal
 import org.assertj.core.api.Assertions.assertThat
 import org.assertj.core.api.Assertions.assertThatThrownBy
 import org.junit.jupiter.api.BeforeEach
 import org.junit.jupiter.api.Test
-import org.mockito.Mockito
-import org.springframework.jdbc.core.JdbcTemplate
+import java.time.Instant
 import java.util.UUID
 
 /** 수정·삭제·복구 서비스가 포트 분리 전과 같은 오류 우선순위(404 → 400 → 409 → 400)와 결과를 내는지 확인한다. */
@@ -22,11 +22,12 @@ class JournalMutationServicesTests {
     private val study = JournalEditContent.Study("title", "content", listOf("question"))
     private val investment = JournalEditContent.Investment("Asset", JournalAction.BUY, "reasoning", null)
     private val port = InMemoryJournalMutationUnitPort()
+    private val deletedJournals = InMemoryJournalDeletedListPort()
     private val currentUser = object : CurrentUserPort {
         override fun currentUserId(): IdentityUserId = owner
     }
     private val updates = JournalUpdateService(currentUser, port)
-    private val lifecycle = JournalLifecycleService(currentUser, port, Mockito.mock(JdbcTemplate::class.java))
+    private val lifecycle = JournalLifecycleService(currentUser, port, deletedJournals)
 
     @BeforeEach
     fun seed() {
@@ -95,6 +96,45 @@ class JournalMutationServicesTests {
         repeat(2) { assertThat(lifecycle.transition(studyId, revision(4), restore = true)).isEqualTo(active) }
         assertThatThrownBy { lifecycle.transition(studyId, revision(3), restore = false) }
             .isInstanceOf(JournalRevisionConflictException::class.java)
+    }
+
+    @Test
+    fun deletedListShowsOnlyLifecycleFieldsOfTheCurrentUser() {
+        val deletedAt = Instant.parse("2026-08-12T05:30:00.123456Z")
+        deletedJournals.put(owner, JournalDeletedRecord(studyId, "study", 4, deletedAt))
+        deletedJournals.put(IdentityUserId("owner-b"), JournalDeletedRecord(investmentId, "investment", 1, deletedAt))
+
+        assertThat(lifecycle.deletedList()).isEqualTo(
+            mapOf(
+                "items" to listOf(
+                    mapOf(
+                        "journalId" to studyId.toString(),
+                        "type" to "study",
+                        "revision" to 4L,
+                        "deletedAt" to "2026-08-12T05:30:00.123456Z",
+                    ),
+                ),
+                "hasMore" to false,
+            ),
+        )
+    }
+
+    @Test
+    fun deletedListShowsTheLatestHundredAndTellsWhetherMoreExist() {
+        val first = Instant.parse("2026-08-12T05:30:00Z")
+        val ids = (0L..100L).map { UUID(0x0190e8f08a007000, Long.MIN_VALUE + it) }
+        ids.take(100).forEachIndexed { index, id ->
+            deletedJournals.put(owner, JournalDeletedRecord(id, "study", 1, first.plusSeconds(index.toLong())))
+        }
+        assertThat(lifecycle.deletedList()["hasMore"]).isEqualTo(false)
+        assertThat(lifecycle.deletedList()["items"] as List<*>).hasSize(100)
+
+        deletedJournals.put(owner, JournalDeletedRecord(ids.last(), "study", 1, first.plusSeconds(100)))
+
+        val page = lifecycle.deletedList()
+        assertThat(page["hasMore"]).isEqualTo(true)
+        assertThat((page["items"] as List<*>).map { (it as Map<*, *>)["journalId"] })
+            .isEqualTo(ids.drop(1).reversed().map(UUID::toString))
     }
 
     private fun edit(revision: Any?, fields: Any?) = mapOf("expectedRevision" to revision, "fields" to fields)
