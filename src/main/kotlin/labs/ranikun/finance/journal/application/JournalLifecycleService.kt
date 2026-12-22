@@ -1,10 +1,8 @@
 package labs.ranikun.finance.journal.application
 
 import labs.ranikun.finance.identity.application.CurrentUserPort
-import labs.ranikun.finance.identity.application.IdentityUserId
 import org.springframework.jdbc.core.JdbcTemplate
 import org.springframework.stereotype.Service
-import org.springframework.transaction.annotation.Propagation
 import org.springframework.transaction.annotation.Transactional
 import java.util.UUID
 
@@ -15,7 +13,7 @@ class JournalDeletedException(val journalId: UUID, val revision: Long) : Illegal
 class JournalLifecycleService(
     private val currentUserPort: CurrentUserPort,
     private val mutations: JournalMutationUnitPort,
-    // 삭제 목록 조회와 생성 재생 확인(requireActiveForReplay)만 쓴다. 두 경로는 아직 포트로 옮기지 않았다.
+    // 삭제 목록 조회(deletedList)만 쓴다. 이 경로는 아직 포트로 옮기지 않았다.
     private val jdbc: JdbcTemplate,
 ) {
     @Transactional
@@ -36,12 +34,6 @@ class JournalLifecycleService(
         return JournalLifecycleState(id.toString(), revision, if (restore) "active" else "deleted")
     }
 
-    @Transactional(propagation = Propagation.MANDATORY)
-    fun requireActiveForReplay(owner: IdentityUserId, id: UUID) {
-        val row = lock(owner, id)
-        if (row["deleted_at"] != null) throw JournalDeletedException(id, (row["revision"] as Number).toLong())
-    }
-
     fun deletedList(): Map<String, Any> {
         val rows = jdbc.query("SELECT id,type,revision,deleted_at FROM journals WHERE identity_user_id=? AND deleted_at IS NOT NULL ORDER BY deleted_at DESC,id DESC LIMIT 101",
             { rs, _ -> mapOf<String, Any>("journalId" to rs.getObject("id", UUID::class.java).toString(),
@@ -49,8 +41,4 @@ class JournalLifecycleService(
                 "deletedAt" to rs.getTimestamp("deleted_at").toInstant().toString()) }, currentUserPort.currentUserId().value)
         return mapOf("items" to rows.take(100), "hasMore" to (rows.size > 100))
     }
-
-    private fun lock(owner: IdentityUserId, id: UUID) = jdbc.queryForList(
-        "SELECT revision,deleted_at FROM journals WHERE id=? AND identity_user_id=? FOR UPDATE", id, owner.value)
-        .singleOrNull() ?: throw JournalNotFoundException()
 }

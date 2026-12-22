@@ -1,18 +1,23 @@
 package labs.ranikun.finance.journal.persistence
 
+import labs.ranikun.finance.identity.application.IdentityUserId
 import labs.ranikun.finance.journal.application.JOURNAL_CREATE_OPERATION
 import labs.ranikun.finance.journal.application.JournalCreateUnitPort
 import labs.ranikun.finance.journal.application.JournalCreateUnitRequest
 import labs.ranikun.finance.journal.application.JournalCreateUnitResult
+import labs.ranikun.finance.journal.application.JournalDeletedException
 import labs.ranikun.finance.journal.application.JournalIdGenerator
-import labs.ranikun.finance.journal.application.JournalLifecycleService
+import labs.ranikun.finance.journal.application.JournalNotFoundException
 import labs.ranikun.finance.journal.application.JournalStore
 import labs.ranikun.finance.journal.domain.JournalIdempotencyRepository
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty
+import org.springframework.jdbc.core.JdbcTemplate
 import org.springframework.stereotype.Component
+import org.springframework.transaction.annotation.Propagation
 import org.springframework.transaction.annotation.Transactional
 import java.time.Clock
 import java.time.Instant
+import java.util.UUID
 
 /**
  * [JournalCreateUnitPort]의 JPA 구현(기준 구현). 본문 저장과 멱등성 기록을 한 트랜잭션에서 쓴다.
@@ -26,7 +31,7 @@ class JpaJournalCreateUnitAdapter(
     private val journalStore: JournalStore,
     private val idempotencyStore: JournalIdempotencyRepository,
     private val clock: Clock,
-    private val lifecycle: JournalLifecycleService,
+    private val jdbc: JdbcTemplate,
 ) : JournalCreateUnitPort {
 
     @Transactional
@@ -37,7 +42,7 @@ class JpaJournalCreateUnitAdapter(
             if (existing.requestFingerprint != request.requestFingerprint) {
                 return JournalCreateUnitResult.Conflict
             }
-            lifecycle.requireActiveForReplay(owner, existing.journalId)
+            requireActiveForReplay(owner, existing.journalId)
             return JournalCreateUnitResult.Replayed(existing.journalId)
         }
 
@@ -52,5 +57,15 @@ class JpaJournalCreateUnitAdapter(
             createdAt = Instant.now(clock),
         )
         return JournalCreateUnitResult.Created(journalId)
+    }
+
+    /** 저널 루트 행을 잠그고 확인한다. 잠금은 호출자 트랜잭션이 끝날 때까지 유지된다. */
+    @Transactional(propagation = Propagation.MANDATORY)
+    override fun requireActiveForReplay(owner: IdentityUserId, journalId: UUID) {
+        val row = jdbc.queryForList(
+            "SELECT revision,deleted_at FROM journals WHERE id=? AND identity_user_id=? FOR UPDATE",
+            journalId, owner.value,
+        ).singleOrNull() ?: throw JournalNotFoundException()
+        if (row["deleted_at"] != null) throw JournalDeletedException(journalId, (row["revision"] as Number).toLong())
     }
 }

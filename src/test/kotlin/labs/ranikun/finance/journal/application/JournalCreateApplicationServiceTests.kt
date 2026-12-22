@@ -74,9 +74,9 @@ class JournalCreateApplicationServiceTests {
                 journalStore = store,
                 idempotencyStore = idempotencyStore,
                 clock = Clock.fixed(Instant.parse("2026-08-12T05:31:00Z"), ZoneOffset.UTC),
-            lifecycle = org.mockito.Mockito.mock(JournalLifecycleService::class.java),
+            jdbc = org.mockito.Mockito.mock(org.springframework.jdbc.core.JdbcTemplate::class.java),
             ),
-            journalIdempotencyRecovery = JournalIdempotencyRecovery(idempotencyStore, org.mockito.Mockito.mock(JournalLifecycleService::class.java)),
+            journalIdempotencyRecovery = JournalIdempotencyRecovery(idempotencyStore, org.mockito.Mockito.mock(JournalCreateUnitPort::class.java)),
             constraintViolationDetector = JournalIdempotencyConstraintViolationDetector(),
         )
     }

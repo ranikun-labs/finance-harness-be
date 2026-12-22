@@ -87,8 +87,13 @@ class DynamoDbJournalCreateUnitPortContractTests : JournalCreateUnitPortContract
                         "sk" to AttributeValue.builder().s("JOURNAL#$journalId").build(),
                     ),
                 )
-                .updateExpression("SET deletedAt = :d")
-                .expressionAttributeValues(mapOf(":d" to AttributeValue.builder().s("2026-08-12T05:40:00Z").build()))
+                .updateExpression("SET deletedAt = :d, revision = revision + :one")
+                .expressionAttributeValues(
+                    mapOf(
+                        ":d" to AttributeValue.builder().s("2026-08-12T05:40:00Z").build(),
+                        ":one" to AttributeValue.builder().n("1").build(),
+                    ),
+                )
                 .build(),
         )
     }
