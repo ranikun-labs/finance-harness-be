@@ -82,8 +82,8 @@ class JournalIdempotencyConstraintSafetyIntegrationTests {
      */
     @Test
     fun recordJournalIdUniqueViolationFailsClosedWithoutRecovery() {
-        // 요청 전 상호작용을 비워, 이 요청 안에서 find가 호출됐는지만 본다(스파이 초기화 호출과 구분).
-        Mockito.clearInvocations(journalIdempotencyRecovery)
+        // 요청 전 호출 기록을 비운다. 그래야 이 요청 안의 복구 호출만 남는다.
+        clearRecoveryInvocations(journalIdempotencyRecovery)
 
         mockMvc.perform(
             post("/finance/journals")
@@ -106,9 +106,8 @@ class JournalIdempotencyConstraintSafetyIntegrationTests {
             .andExpect(jsonPath("$.code").value("internal_error"))
             .andExpect(jsonPath("$.journalId").doesNotExist())
 
-        // value class(IdentityUserId)를 쓰는 매처는 NPE가 나므로 호출 기록을 직접 검사한다.
-        val findCalls = Mockito.mockingDetails(journalIdempotencyRecovery).invocations.filter { it.method.name == "find" }
-        assertThat(findCalls).isEmpty()
+        // 복구 호출이 한 번이라도 있으면 실패한다. 메서드 이름은 보지 않는다(value class 인자로 컴파일 이름이 바뀐다).
+        assertNoRecoveryInvocations(journalIdempotencyRecovery)
         assertThat(jdbcTemplate.queryForObject("SELECT count(*) FROM journals", Int::class.java)).isEqualTo(1)
         assertThat(jdbcTemplate.queryForObject("SELECT count(*) FROM journal_idempotency_records", Int::class.java))
             .isEqualTo(1)
