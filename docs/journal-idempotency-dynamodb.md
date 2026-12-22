@@ -20,7 +20,7 @@ PostgreSQL(JPA)이 기준 구현으로 남고, 두 어댑터는 같은 포트 �
 - 저널 생성 단위(create unit) 포트: `JournalCreateUnitPort`, JPA 구현(`JpaJournalCreateUnitAdapter`), DynamoDB 구현(`DynamoDbJournalCreateUnitAdapter`)이 있다.
 - DynamoDB 생성 단위 구현은 `finance.journal.create-unit.dynamodb.enabled=true`라는 **별도 명시 플래그** 뒤에만 등록된다. 기본값은 꺼짐이다.
 - 아직 켜면 안 되는 이유: 저널과 회고의 DynamoDB 구현은 모두 있지만 기존 데이터 이관과 실제 환경 검증이 없다. 남은 조건은 `dynamodb-readstore-design.md`의 "켜기 전 남은 조건"이다.
-- 켜기 전 조건: 멱등성 기록이 가리킨 본문이 없을 때(데이터 불일치) 본문 내용 없이 오류 로그로 드러나게 한다. 아직 구현하지 않았다.
+- 멱등성 기록이 가리킨 본문이 없으면(데이터 불일치) 고정 코드 `journal_idempotency_orphan` 오류 로그와 `ranikun.journal.idempotency.orphans` 지표로 드러난다. 식별자는 남기지 않고 응답은 404 그대로다.
 - 운영·DEV 프로필 허용은 이 PR에 없다. `store=dynamodb`는 여전히 `local`·`test`에서만 기동된다.
 
 ## 생성 단위 DynamoDB 구현 (RPL-607)
