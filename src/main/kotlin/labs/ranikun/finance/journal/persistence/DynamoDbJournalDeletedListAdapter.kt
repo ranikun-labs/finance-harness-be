@@ -14,7 +14,7 @@ import java.time.Instant
 import java.util.UUID
 
 /**
- * [JournalDeletedListPort]의 DynamoDB 구현. [DynamoDbJournalMutationUnitAdapter]와 같은 스위치로만 켜지고, 조합 검사도 그쪽이 한다.
+ * [JournalDeletedListPort]의 DynamoDB 구현. [DynamoDbJournalMutationUnitAdapter]와 같은 스위치로만 켜진다.
  *
  * 소유자 파티션의 `DEL#<삭제 시각 고정폭>#<journalId>` 항목을 ConsistentRead Query(역순)로 읽는다. GSI와 Scan은 쓰지 않는다.
  * 고정폭 시각과 소문자 16진 ID라서 문자열 역순이 "삭제 시각 내림차순, ID 부호 없는 바이트 내림차순"과 같다.

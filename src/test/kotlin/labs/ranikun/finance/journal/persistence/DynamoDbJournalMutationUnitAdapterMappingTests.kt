@@ -45,7 +45,6 @@ class DynamoDbJournalMutationUnitAdapterMappingTests {
     private val adapter = DynamoDbJournalMutationUnitAdapter(
         client,
         JournalIdempotencyDynamoDbProperties(tableName = "map-table", region = "us-east-1"),
-        dynamoDbJournalEnvironment(),
         Clock.fixed(Instant.parse("2026-08-12T05:40:00.123456789Z"), ZoneOffset.UTC),
     )
 

@@ -194,6 +194,28 @@ abstract class JournalRetrospectivePortContractTests {
     }
 
     @Test
+    fun concurrentAppendsWithTheSameKeyButDifferentContentKeepOnlyTheWinner() {
+        seedJournal(owner, id, 0)
+
+        val results = concurrently(8) { index -> append("k", full.copy(body = "내용 $index")) }
+
+        val appended = results.filterIsInstance<JournalRetrospectiveAppendResult.Appended>().single()
+        assertThat(results.count { it == JournalRetrospectiveAppendResult.KeyReused }).isEqualTo(7)
+        assertThat(port.list(owner, id, 10)).containsExactly(appended.retrospective)
+    }
+
+    @Test
+    fun listReturnsEveryRequestedRecordEvenWhenAllAreAtTheMaximumLength() {
+        seedJournal(owner, id, 0)
+        val longest = RetrospectiveContent(0, "가".repeat(4_000), "나".repeat(2_000), "다".repeat(2_000), "라".repeat(2_000))
+        val base = Instant.parse("2026-08-12T05:30:00Z")
+        val records = (0 until 52L).map { JournalRetrospective(UUID.randomUUID(), id, base.plusSeconds(it), longest) }
+        records.forEachIndexed { index, item -> seedRetrospective(item, "seed-$index") }
+
+        assertThat(port.list(owner, id, 51)).isEqualTo(records.reversed().take(51))
+    }
+
+    @Test
     fun concurrentAppendsWithDifferentKeysAreAllStored() {
         seedJournal(owner, id, 0)
 

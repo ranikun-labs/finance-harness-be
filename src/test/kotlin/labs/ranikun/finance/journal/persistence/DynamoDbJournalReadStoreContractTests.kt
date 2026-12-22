@@ -12,7 +12,6 @@ import labs.ranikun.finance.journal.application.ResolvedJournalTime
 import labs.ranikun.finance.journal.domain.JournalAction
 import org.junit.jupiter.api.BeforeEach
 import org.mockito.Mockito
-import org.springframework.mock.env.MockEnvironment
 import software.amazon.awssdk.services.dynamodb.DynamoDbClient
 import software.amazon.awssdk.services.dynamodb.model.AttributeValue
 import software.amazon.awssdk.services.dynamodb.model.UpdateItemRequest
@@ -60,12 +59,9 @@ open class DynamoDbJournalReadStoreContractTests : JournalReadStoreContractTests
         readStore = DynamoDbJournalReadStore(
             client,
             properties,
-            MockEnvironment()
-                .withProperty("finance.journal.idempotency.store", "dynamodb")
-                .withProperty("finance.journal.create-unit.dynamodb.enabled", "true"),
             maxUnprocessedRetries = 3,
         )
-        mutations = DynamoDbJournalMutationUnitAdapter(client, properties, dynamoDbJournalEnvironment(), Clock.systemUTC())
+        mutations = DynamoDbJournalMutationUnitAdapter(client, properties, Clock.systemUTC())
         owners.clear()
     }
 

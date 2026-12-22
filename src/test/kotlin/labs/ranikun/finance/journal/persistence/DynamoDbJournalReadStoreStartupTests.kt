@@ -12,7 +12,7 @@ import software.amazon.awssdk.services.dynamodb.DynamoDbClient
 class DynamoDbJournalReadStoreStartupTests {
 
     private val runner = ApplicationContextRunner()
-        .withUserConfiguration(DynamoDbJournalReadStore::class.java)
+        .withUserConfiguration(JournalDynamoDbSwitchGuard::class.java, DynamoDbJournalReadStore::class.java)
         .withBean(DynamoDbClient::class.java, { Mockito.mock(DynamoDbClient::class.java) })
         .withBean(JournalIdempotencyDynamoDbProperties::class.java, {
             JournalIdempotencyDynamoDbProperties(tableName = "t", region = "us-east-1")
@@ -21,6 +21,8 @@ class DynamoDbJournalReadStoreStartupTests {
     private val readOn = "finance.journal.read-store.dynamodb.enabled=true"
     private val createOn = "finance.journal.create-unit.dynamodb.enabled=true"
     private val storeDynamo = "finance.journal.idempotency.store=dynamodb"
+    private val mutationOn = "finance.journal.mutation.dynamodb.enabled=true"
+    private val retrospectiveOn = "finance.journal.retrospective.dynamodb.enabled=true"
 
     @Test
     fun defaultKeepsDynamoDbReadStoreOff() {
@@ -56,7 +58,7 @@ class DynamoDbJournalReadStoreStartupTests {
 
     @Test
     fun allSwitchesOnStartsWithDynamoDbReadStore() {
-        runner.withPropertyValues(readOn, createOn, storeDynamo).run { context ->
+        runner.withPropertyValues(readOn, createOn, storeDynamo, mutationOn, retrospectiveOn).run { context ->
             assertThat(context).hasNotFailed()
             assertThat(context).hasSingleBean(DynamoDbJournalReadStore::class.java)
         }

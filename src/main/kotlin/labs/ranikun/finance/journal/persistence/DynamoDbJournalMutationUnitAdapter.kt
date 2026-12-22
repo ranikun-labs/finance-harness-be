@@ -12,7 +12,6 @@ import labs.ranikun.finance.journal.application.JournalTransitionUnitResult
 import labs.ranikun.finance.journal.domain.JournalType
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty
 import org.springframework.context.annotation.Primary
-import org.springframework.core.env.Environment
 import org.springframework.dao.DataAccessResourceFailureException
 import org.springframework.dao.TransientDataAccessResourceException
 import org.springframework.stereotype.Component
@@ -40,6 +39,8 @@ const val JOURNAL_MUTATION_DYNAMODB_ENABLED = "enabled"
  * [JournalMutationUnitPort]의 DynamoDB 구현. 기본은 꺼짐이다(`finance.journal.mutation.dynamodb.enabled=true`).
  * 같은 스위치가 [DynamoDbJournalDeletedListAdapter]도 켠다. 삭제 목록 항목을 이 어댑터가 쓰므로 둘을 따로 켤 수 없다.
  *
+ * 다른 저널 스위치와 함께만 켤 수 있다([JournalDynamoDbSwitchGuard]).
+ *
  * 본문 항목을 ConsistentRead로 읽어 판정한 뒤, 읽은 리비전과 삭제 상태를 조건으로 건 TransactWriteItems 한 번으로 쓴다.
  * - 수정: 본문만 갱신한다. 발생 시각과 유형은 수정할 수 없어 목록 항목의 키와 속성이 바뀌지 않는다.
  * - 삭제: 본문에 `deletedAt`을 쓰고, 활성 목록 항목 `OCC#`을 지우고, 삭제 목록 항목 `DEL#`을 만든다.
@@ -63,16 +64,8 @@ const val JOURNAL_MUTATION_DYNAMODB_ENABLED = "enabled"
 class DynamoDbJournalMutationUnitAdapter(
     private val client: DynamoDbClient,
     private val properties: JournalIdempotencyDynamoDbProperties,
-    environment: Environment,
     private val clock: Clock,
 ) : JournalMutationUnitPort {
-
-    init {
-        // 생성이나 조회가 PostgreSQL이면 바꾼 저널이 다른 경로에서 보이지 않는다. 섞인 조합은 기동을 실패시킨다.
-        requireSetting(environment, "finance.journal.idempotency.store", "dynamodb")
-        requireSetting(environment, "finance.journal.create-unit.dynamodb.enabled", "true")
-        requireSetting(environment, "finance.journal.read-store.dynamodb.enabled", "true")
-    }
 
     override fun edit(request: JournalEditUnitRequest): JournalEditUnitResult =
         untilSettled("edit") { tryEdit(request) }
@@ -261,12 +254,6 @@ class DynamoDbJournalMutationUnitAdapter(
 
     private fun timestamp(value: Instant): AttributeValue =
         s(DynamoDbJournalIdempotencyRepositoryAdapter.CREATED_AT_FORMAT.format(value))
-
-    private fun requireSetting(environment: Environment, key: String, expected: String) {
-        check(environment.getProperty(key) == expected) {
-            "finance.journal.mutation.dynamodb.enabled=true 는 $key=$expected 와 함께 켜야 한다."
-        }
-    }
 
     companion object {
         /** 처음 시도를 포함한 횟수. 같은 저널을 동시에 바꾸는 요청은 적으므로 짧게 끝낸다. */

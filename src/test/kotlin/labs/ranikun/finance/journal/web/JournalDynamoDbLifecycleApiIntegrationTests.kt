@@ -29,7 +29,7 @@ import tools.jackson.databind.JsonNode
 import tools.jackson.databind.json.JsonMapper
 
 /**
- * 저널 DynamoDB 스위치를 모두 켜고 HTTP로 생성·수정·삭제·삭제 목록·복구를 돌린다(DynamoDB Local).
+ * 저널 DynamoDB 스위치를 모두 켜고 HTTP로 생성·수정·삭제·삭제 목록·복구·회고를 돌린다(DynamoDB Local).
  * 상태 코드와 응답 모양이 PostgreSQL일 때([labs.ranikun.finance.journal.JournalLifecycleIntegrationTests])와 같고,
  * 사용자 확인은 시험용 포트로 바꾼다. DynamoDB 저장소는 local·test 외의 프로필이 섞이면 기동을 거부하기 때문이다.
  * PostgreSQL 저널 표에는 아무것도 쓰이지 않는지 확인한다.
@@ -41,6 +41,8 @@ import tools.jackson.databind.json.JsonMapper
         "finance.journal.create-unit.dynamodb.enabled=true",
         "finance.journal.read-store.dynamodb.enabled=true",
         "finance.journal.mutation.dynamodb.enabled=true",
+        "finance.journal.retrospective.dynamodb.enabled=true",
+        "finance.journal.retrospectives.enabled=true",
         "finance.journal.idempotency.dynamodb.region=us-east-1",
         "finance.journal.idempotency.dynamodb.endpoint=http://127.0.0.1:1",
     ],
@@ -102,7 +104,58 @@ class JournalDynamoDbLifecycleApiIntegrationTests {
         assertThat(jdbc.queryForObject("SELECT count(*) FROM journals", Long::class.java)).isEqualTo(rowsBefore)
     }
 
-    private fun create() = post("/finance/journals").header("Idempotency-Key", "dynamo-life").contentType(MediaType.APPLICATION_JSON)
+    @Test
+    fun retrospectivesKeepTheApiContractWithoutPostgresRows() {
+        val owner = "owner-retro"
+        val id = json(send(create("dynamo-retro"), owner)).get("journalId").asString()
+        val path = "/finance/journals/$id/retrospectives"
+        assertThat(json(send(get(path), owner))).isEqualTo(mapper.readTree("""{"items":[],"hasMore":false}"""))
+
+        val created = send(append(path, "r-1", 0), owner)
+        assertThat(created.status).isEqualTo(201)
+        val first = json(created)
+        assertThat(first.propertyNames()).containsExactlyInAnyOrder(
+            "retrospectiveId", "journalId", "sourceRevision", "createdAt", "body", "outcomeObservation", "decisionQuality", "nextCheck",
+        )
+        assertThat(first.get("outcomeObservation").isNull).isTrue()
+        assertThat(json(send(get(created.getHeader("Location")!!), owner))).isEqualTo(first)
+
+        // 저널이 바뀐 뒤에도 같은 요청은 처음 회고를 돌려주고, 같은 키의 다른 내용과 오래된 리비전은 서로 다른 409다.
+        assertThat(send(edit(id, 0), owner).status).isEqualTo(200)
+        val replayed = send(append(path, "r-1", 0), owner)
+        assertThat(replayed.status).isEqualTo(201)
+        assertThat(json(replayed)).isEqualTo(first)
+        assertProblem(send(append(path, "r-1", 0, "다른 내용"), owner), 409, "idempotency_key_reused")
+        assertProblem(send(append(path, "r-2", 0), owner), 409, "journal_revision_conflict")
+
+        repeat(50) { assertThat(send(append(path, "more-$it", 1), owner).status).isEqualTo(201) }
+        val page = json(send(get(path), owner))
+        assertThat(page.get("items").size()).isEqualTo(50)
+        assertThat(page.get("hasMore").asBoolean()).isTrue()
+
+        assertThat(send(get(path), "owner-b").status).isEqualTo(404)
+        assertThat(send(append(path, "r-1", 0), "owner-b").status).isEqualTo(404)
+
+        assertThat(send(transition(id, "delete", 1), owner).status).isEqualTo(200)
+        assertThat(send(get(path), owner).status).isEqualTo(404)
+        assertThat(send(get("$path/${first.get("retrospectiveId").asString()}"), owner).status).isEqualTo(404)
+        assertThat(send(append(path, "r-1", 0), owner).status).isEqualTo(404)
+        assertThat(send(transition(id, "restore", 2), owner).status).isEqualTo(200)
+        assertThat(json(send(get(path), owner))).isEqualTo(page)
+
+        assertThat(jdbc.queryForObject("SELECT count(*) FROM journal_retrospectives", Long::class.java)).isZero()
+    }
+
+    private fun assertProblem(response: MockHttpServletResponse, status: Int, code: String) {
+        assertThat(response.status).isEqualTo(status)
+        assertThat(json(response).get("code").asString()).isEqualTo(code)
+    }
+
+    private fun append(path: String, key: String, revision: Long, body: String = "돌아봄") = post(path)
+        .header("Idempotency-Key", key).contentType(MediaType.APPLICATION_JSON)
+        .content("""{"sourceRevision":$revision,"body":"$body","nextCheck":"다음"}""")
+
+    private fun create(key: String = "dynamo-life") = post("/finance/journals").header("Idempotency-Key", key).contentType(MediaType.APPLICATION_JSON)
         .content(
             """{"type":"study","title":"t","keyContent":"k","openQuestions":["q"],"occurredAt":"2026-08-12T14:30","timeZone":"Asia/Seoul"}""",
         )
