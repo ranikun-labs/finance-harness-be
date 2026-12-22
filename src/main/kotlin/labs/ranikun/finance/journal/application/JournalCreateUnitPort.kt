@@ -12,12 +12,12 @@ class IdempotencyKeyReusedException : RuntimeException(
 /**
  * 저널 생성의 "한 생성 단위" 포트. 저널 본문 저장과 멱등성 기록 저장을 한 번의 원자적 쓰기로 표현한다.
  *
- * 계약(모든 구현이 지켜야 한다. 공통 계약 시험은 두 번째 구현을 추가할 때 만든다. 현재 없음):
+ * 계약(모든 구현이 지켜야 한다. 공통 계약 시험 `JournalCreateUnitPortContractTests`를 JPA·DynamoDB 구현이 함께 통과한다):
  * - 생성됨([JournalCreateUnitResult.Created])이면 본문과 멱등성 기록이 **둘 다** 남는다.
  * - 실패하면 둘 다 **없다**. 중간 실패 뒤 본문만 또는 기록만 남는 상태는 어떤 구현에서도 허용하지 않는다.
  * - 같은 소유자·키의 기록이 있고 지문이 같으면 기존 journalId를 돌려준다([Replayed]). 새 저널을 만들지 않는다.
  *   응답 유실 재시도가 여기에 해당하며, 재시도는 같은 결과를 받아야 한다.
- *   기존 저널이 삭제됐으면 [Replayed]로 돌려주지 말고 `JournalDeletedException`을 던진다.
+ *   지문이 같아도 기존 저널이 삭제됐으면 [Replayed]로 돌려주지 말고 `JournalDeletedException`을 던진다.
  * - 같은 키인데 지문이 다르면 [Conflict]. 기존 journalId는 노출하지 않는다.
  * - 같은 키 동시 생성의 패자 처리는 두 층으로 나뉜다.
  *   1) 포트: 유일 제약 위반이 나면 예외를 그대로 전파하고 자기 쓰기를 롤백한다. 포트는 패자에게 Replayed/Conflict를 만들지 않는다.
