@@ -1,0 +1,49 @@
+package labs.ranikun.finance.journal.application
+
+import labs.ranikun.finance.identity.application.IdentityUserId
+import java.util.UUID
+
+const val JOURNAL_CREATE_OPERATION = "journal.create.v1"
+
+class IdempotencyKeyReusedException : RuntimeException(
+    "Idempotency key was already used for a different request.",
+)
+
+/**
+ * 저널 생성의 "한 생성 단위" 포트. 저널 본문 저장과 멱등성 기록 저장을 한 번의 원자적 쓰기로 표현한다.
+ *
+ * 계약(모든 구현이 지켜야 하며 TCK 계약 시험으로 고정한다):
+ * - 생성됨([JournalCreateUnitResult.Created])이면 본문과 멱등성 기록이 **둘 다** 남는다.
+ * - 실패하면 둘 다 **없다**. 중간 실패 뒤 본문만 또는 기록만 남는 상태는 어떤 구현에서도 허용하지 않는다.
+ * - 같은 소유자·키의 기록이 있고 지문이 같으면 기존 journalId를 돌려준다([Replayed]). 새 저널을 만들지 않는다.
+ *   응답 유실 재시도가 여기에 해당하며, 재시도는 같은 결과를 받아야 한다.
+ * - 같은 키인데 지문이 다르면 [Conflict]. 기존 journalId는 노출하지 않는다.
+ * - 같은 키 동시 생성은 정확히 한 건만 [Created]가 되고, 나머지는 재조회로 [Replayed] 또는 [Conflict]가 된다.
+ *   유일 제약 위반이 호출자에게 전파되면 호출자는 기존 복구 경로([JournalIdempotencyRecovery])로 승자를 찾는다.
+ *
+ * 구현 책임: 원자성은 구현(저장소)이 진다. 호출자는 두 저장소 쓰기를 따로 묶지 않는다.
+ * 본문과 멱등성 기록을 서로 다른 저장소에 두는 혼합 조합은 이 계약을 만족할 수 없으므로 포트를 제공하지 않는다.
+ */
+interface JournalCreateUnitPort {
+
+    fun create(request: JournalCreateUnitRequest): JournalCreateUnitResult
+}
+
+data class JournalCreateUnitRequest(
+    val owner: IdentityUserId,
+    val idempotencyKey: String,
+    val requestFingerprint: String,
+    val command: JournalCreateCommand,
+)
+
+sealed interface JournalCreateUnitResult {
+
+    /** 이번 호출이 본문과 멱등성 기록을 함께 만들었다. */
+    data class Created(val journalId: UUID) : JournalCreateUnitResult
+
+    /** 같은 요청의 기존 결과다. 새로 쓰지 않았다. */
+    data class Replayed(val journalId: UUID) : JournalCreateUnitResult
+
+    /** 같은 키가 다른 내용에 쓰였다. 기존 journalId를 담지 않는다. */
+    object Conflict : JournalCreateUnitResult
+}

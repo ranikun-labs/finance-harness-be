@@ -3,6 +3,7 @@ package labs.ranikun.finance.journal.application
 import labs.ranikun.finance.journal.domain.JournalIdempotencyRecord
 import labs.ranikun.finance.journal.domain.JournalIdempotencyRepository
 import labs.ranikun.finance.identity.application.CurrentUserPort
+import labs.ranikun.finance.journal.persistence.JpaJournalCreateUnitAdapter
 import labs.ranikun.finance.identity.application.IdentityUserId
 import labs.ranikun.finance.journal.domain.JournalAction
 import org.assertj.core.api.Assertions.assertThat
@@ -73,7 +74,7 @@ class JournalCreateApplicationServiceIdempotencyTests {
     }
 
     private fun service(store: RacingIdempotencyStore): JournalCreateApplicationService {
-        val attempt = JournalCreateTransactionalAttempt(
+        val attempt = JpaJournalCreateUnitAdapter(
             journalIdGenerator = FixedJournalIdGenerator(),
             journalStore = NoOpJournalStore(),
             idempotencyStore = store,
@@ -83,7 +84,7 @@ class JournalCreateApplicationServiceIdempotencyTests {
         return JournalCreateApplicationService(
             currentUserPort = FixedCurrentUserPort(owner),
             journalCreateFingerprint = JournalCreateFingerprint(),
-            journalCreateTransactionalAttempt = attempt,
+            journalCreateUnitPort = attempt,
             journalIdempotencyRecovery = JournalIdempotencyRecovery(store, org.mockito.Mockito.mock(JournalLifecycleService::class.java)),
             constraintViolationDetector = JournalIdempotencyConstraintViolationDetector(),
         )
