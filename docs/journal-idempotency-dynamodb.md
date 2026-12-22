@@ -21,6 +21,7 @@ PostgreSQL(JPA)이 기준 구현으로 남고, 두 어댑터는 같은 포트 �
 - DynamoDB 생성 단위 구현은 `finance.journal.create-unit.dynamodb.enabled=true`라는 **별도 명시 플래그** 뒤에만 등록된다. 기본값은 꺼짐이다.
 - 아직 켜면 안 되는 이유: 수정·삭제·회고와 삭제 목록이 PostgreSQL을 읽는다(조회는 별도 스위치로 DynamoDB를 고를 수 있다).
   DynamoDB로 만든 저널은 PostgreSQL에 없으므로 이 경로들에서 보이지 않는다. 이 경로들이 DynamoDB로 옮겨지기 전에는 운영·DEV에서 켜지 않는다.
+- 켜기 전 조건: 멱등성 기록이 가리킨 본문이 없을 때(데이터 불일치) 본문 내용 없이 오류 로그로 드러나게 한다. 아직 구현하지 않았다.
 - 운영·DEV 프로필 허용은 이 PR에 없다. `store=dynamodb`는 여전히 `local`·`test`에서만 기동된다.
 
 ## 생성 단위 DynamoDB 구현 (RPL-607)
@@ -66,6 +67,7 @@ PostgreSQL(JPA)이 기준 구현으로 남고, 두 어댑터는 같은 포트 �
 
 ## 알려진 차이 (PostgreSQL과 다름, 재현하지 않음)
 - 자기 쓰기 예외: JPA는 같은 키 재삽입을 항상 유일 위반으로 처리하고 복구 경로가 승자를 재조회한다. DynamoDB는 같은 journalId·지문이면 `save`가 성공으로 끝난다(응답 유실 재시도 흡수). 결과는 같지만 `save`를 직접 부르는 호출자는 두 번째 호출에서 예외가 없다.
+- 재생의 활성 확인: PostgreSQL은 행 잠금으로 트랜잭션이 끝날 때까지 삭제를 막는다. DynamoDB는 읽기만 하므로 활성 확인과 응답 사이에 다른 요청이 저널을 삭제하는 것을 막지 못한다.
 - 기록 어댑터(`DynamoDbJournalIdempotencyRepositoryAdapter`) 단독으로는 `journal_id` 유일성과 `journals` 외래키를 강제하지 않는다. 생성 단위 구현은 본문 항목의 `attribute_not_exists`로 journalId 유일성을 함께 강제한다. 외래키 개념은 없다.
 - 시각은 마이크로초 이하를 버린다. PostgreSQL `timestamptz`의 반올림 규칙과 같은지는 아직 검증하지 않았다.
 
