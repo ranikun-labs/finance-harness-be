@@ -2,16 +2,40 @@ package labs.ranikun.finance.journal.persistence
 
 import labs.ranikun.finance.identity.application.IdentityUserId
 import labs.ranikun.finance.journal.application.JournalRetrospective
+import labs.ranikun.finance.journal.application.JournalRetrospectiveAppendRequest
+import labs.ranikun.finance.journal.application.JournalRetrospectiveAppendResult
+import labs.ranikun.finance.journal.application.JournalRetrospectivePort
 import labs.ranikun.finance.journal.application.RetrospectiveContent
 import org.springframework.jdbc.core.JdbcTemplate
 import org.springframework.jdbc.core.RowMapper
 import org.springframework.stereotype.Repository
+import org.springframework.transaction.annotation.Transactional
 import java.time.OffsetDateTime
 import java.util.UUID
 
+/** [JournalRetrospectivePort]의 PostgreSQL 구현(기준 구현). 추가는 저널 루트 행을 잠근 채 판정하고 쓴다. */
 @Repository
-class JournalRetrospectiveStore(private val jdbc: JdbcTemplate) {
-    fun lockActiveJournal(owner: IdentityUserId, journalId: UUID): Long? =
+class JdbcJournalRetrospectiveAdapter(private val jdbc: JdbcTemplate) : JournalRetrospectivePort {
+
+    @Transactional
+    override fun append(request: JournalRetrospectiveAppendRequest): JournalRetrospectiveAppendResult {
+        val revision = lockActiveJournal(request.owner, request.journalId)
+            ?: return JournalRetrospectiveAppendResult.NotFound
+        val previous = findReplay(request.journalId, request.idempotencyKey)
+        if (previous != null) {
+            return if (previous.content == request.content) {
+                JournalRetrospectiveAppendResult.Replayed(previous)
+            } else {
+                JournalRetrospectiveAppendResult.KeyReused
+            }
+        }
+        if (revision != request.content.sourceRevision) return JournalRetrospectiveAppendResult.RevisionConflict
+        return JournalRetrospectiveAppendResult.Appended(
+            insert(request.retrospectiveId, request.journalId, request.idempotencyKey, request.content),
+        )
+    }
+
+    private fun lockActiveJournal(owner: IdentityUserId, journalId: UUID): Long? =
         jdbc.query(
             """
             SELECT revision FROM journals WHERE id = ? AND identity_user_id = ?
@@ -21,13 +45,13 @@ class JournalRetrospectiveStore(private val jdbc: JdbcTemplate) {
             journalId, owner.value,
         ).singleOrNull()
 
-    fun findReplay(journalId: UUID, key: String): JournalRetrospective? =
+    private fun findReplay(journalId: UUID, key: String): JournalRetrospective? =
         jdbc.query(
             "SELECT * FROM journal_retrospectives WHERE journal_id = ? AND idempotency_key = ?",
             MAP_ROW, journalId, key,
         ).singleOrNull()
 
-    fun insert(id: UUID, journalId: UUID, key: String, content: RetrospectiveContent): JournalRetrospective =
+    private fun insert(id: UUID, journalId: UUID, key: String, content: RetrospectiveContent): JournalRetrospective =
         jdbc.query(
             """
             INSERT INTO journal_retrospectives
@@ -40,7 +64,7 @@ class JournalRetrospectiveStore(private val jdbc: JdbcTemplate) {
             content.outcomeObservation, content.decisionQuality, content.nextCheck,
         ).single()
 
-    fun list(owner: IdentityUserId, journalId: UUID, limit: Int): List<JournalRetrospective>? {
+    override fun list(owner: IdentityUserId, journalId: UUID, limit: Int): List<JournalRetrospective>? {
         val rows = jdbc.query(
             """
             SELECT r.* FROM journals j
@@ -57,13 +81,13 @@ class JournalRetrospectiveStore(private val jdbc: JdbcTemplate) {
         return if (rows.isEmpty()) null else rows.filterNotNull()
     }
 
-    fun detail(owner: IdentityUserId, journalId: UUID, id: UUID): JournalRetrospective? =
+    override fun detail(owner: IdentityUserId, journalId: UUID, retrospectiveId: UUID): JournalRetrospective? =
         jdbc.query(
             """
             SELECT r.* FROM journal_retrospectives r JOIN journals j ON j.id = r.journal_id
             WHERE j.id = ? AND j.identity_user_id = ? AND j.deleted_at IS NULL AND r.id = ?
             """.trimIndent(),
-            MAP_ROW, journalId, owner.value, id,
+            MAP_ROW, journalId, owner.value, retrospectiveId,
         ).singleOrNull()
 
     private companion object {

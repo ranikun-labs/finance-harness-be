@@ -1,7 +1,6 @@
 package labs.ranikun.finance.journal.application
 
 import labs.ranikun.finance.identity.application.CurrentUserPort
-import labs.ranikun.finance.journal.persistence.JournalRetrospectiveStore
 import org.springframework.dao.DataAccessException
 import org.springframework.stereotype.Service
 import org.springframework.transaction.annotation.Transactional
@@ -28,30 +27,30 @@ data class JournalRetrospectivePage(val items: List<JournalRetrospective>, val h
 @Service
 class JournalRetrospectiveService(
     private val currentUser: CurrentUserPort,
-    private val store: JournalRetrospectiveStore,
+    private val retrospectives: JournalRetrospectivePort,
 ) {
     @Transactional
     fun append(journalId: UUID, key: String, content: RetrospectiveContent): JournalRetrospective =
         withoutSqlDetails {
             val owner = currentUser.currentUserId()
-            val revision = store.lockActiveJournal(owner, journalId) ?: throw JournalNotFoundException()
-            val previous = store.findReplay(journalId, key)
-            if (previous != null) {
-                if (previous.content != content) throw IdempotencyKeyReusedException()
-                return@withoutSqlDetails previous
+            val request = JournalRetrospectiveAppendRequest(owner, journalId, UUID.randomUUID(), key, content)
+            when (val result = retrospectives.append(request)) {
+                is JournalRetrospectiveAppendResult.Appended -> result.retrospective
+                is JournalRetrospectiveAppendResult.Replayed -> result.retrospective
+                JournalRetrospectiveAppendResult.KeyReused -> throw IdempotencyKeyReusedException()
+                JournalRetrospectiveAppendResult.RevisionConflict -> throw JournalRevisionConflictException()
+                JournalRetrospectiveAppendResult.NotFound -> throw JournalNotFoundException()
             }
-            if (revision != content.sourceRevision) throw JournalRevisionConflictException()
-            store.insert(UUID.randomUUID(), journalId, key, content)
         }
 
     fun list(journalId: UUID): JournalRetrospectivePage = withoutSqlDetails {
         val owner = currentUser.currentUserId()
-        val items = store.list(owner, journalId, MAX_RESULTS + 1) ?: throw JournalNotFoundException()
+        val items = retrospectives.list(owner, journalId, MAX_RESULTS + 1) ?: throw JournalNotFoundException()
         JournalRetrospectivePage(items.take(MAX_RESULTS), items.size > MAX_RESULTS)
     }
 
     fun detail(journalId: UUID, id: UUID): JournalRetrospective = withoutSqlDetails {
-        store.detail(currentUser.currentUserId(), journalId, id) ?: throw JournalNotFoundException()
+        retrospectives.detail(currentUser.currentUserId(), journalId, id) ?: throw JournalNotFoundException()
     }
 
     // The application exception handler logs causes. Keep JDBC diagnostics, which can
