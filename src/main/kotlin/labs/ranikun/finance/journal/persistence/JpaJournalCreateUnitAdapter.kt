@@ -13,7 +13,6 @@ import labs.ranikun.finance.journal.domain.JournalIdempotencyRepository
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty
 import org.springframework.jdbc.core.JdbcTemplate
 import org.springframework.stereotype.Component
-import org.springframework.transaction.annotation.Propagation
 import org.springframework.transaction.annotation.Transactional
 import java.time.Clock
 import java.time.Instant
@@ -59,8 +58,8 @@ class JpaJournalCreateUnitAdapter(
         return JournalCreateUnitResult.Created(journalId)
     }
 
-    /** 저널 루트 행을 잠그고 확인한다. 잠금은 호출자 트랜잭션이 끝날 때까지 유지된다. */
-    @Transactional(propagation = Propagation.MANDATORY)
+    /** 저널 루트 행을 잠그고 확인한다. 진행 중인 삭제가 끝나기를 기다리므로 커밋된 상태로 판정한다. */
+    @Transactional
     override fun requireActiveForReplay(owner: IdentityUserId, journalId: UUID) {
         val row = jdbc.queryForList(
             "SELECT revision,deleted_at FROM journals WHERE id=? AND identity_user_id=? FOR UPDATE",

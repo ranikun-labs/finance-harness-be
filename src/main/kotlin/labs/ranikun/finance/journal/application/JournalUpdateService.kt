@@ -5,7 +5,6 @@ import labs.ranikun.finance.journal.domain.JournalAction
 import labs.ranikun.finance.journal.domain.JournalEmotion
 import labs.ranikun.finance.journal.domain.JournalType
 import org.springframework.stereotype.Service
-import org.springframework.transaction.annotation.Transactional
 import java.util.UUID
 
 class InvalidJournalEditException(val field: String) : IllegalArgumentException("Invalid Journal edit")
@@ -15,7 +14,6 @@ class JournalRevisionConflictException : IllegalStateException("Journal revision
 /** Explicit user correction only. Does not mutate time, owner, creation replay, context or retrospective. */
 @Service
 class JournalUpdateService(private val currentUserPort: CurrentUserPort, private val mutations: JournalMutationUnitPort) {
-    @Transactional
     fun update(id: UUID, request: Map<String, Any?>): Long {
         val owner = currentUserPort.currentUserId()
         return when (val result = mutations.edit(JournalEditUnitRequest(owner, id, RequestedChange(request)))) {

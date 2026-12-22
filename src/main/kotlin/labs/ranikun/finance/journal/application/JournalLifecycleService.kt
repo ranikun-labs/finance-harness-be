@@ -2,7 +2,6 @@ package labs.ranikun.finance.journal.application
 
 import labs.ranikun.finance.identity.application.CurrentUserPort
 import org.springframework.stereotype.Service
-import org.springframework.transaction.annotation.Transactional
 import java.util.UUID
 
 data class JournalLifecycleState(val journalId: String, val revision: Long, val state: String)
@@ -14,7 +13,6 @@ class JournalLifecycleService(
     private val mutations: JournalMutationUnitPort,
     private val deletedJournals: JournalDeletedListPort,
 ) {
-    @Transactional
     fun transition(id: UUID, request: Map<String, Any?>, restore: Boolean): JournalLifecycleState {
         if (request.keys != setOf("expectedRevision")) throw InvalidJournalEditException("request")
         val raw = request["expectedRevision"]
