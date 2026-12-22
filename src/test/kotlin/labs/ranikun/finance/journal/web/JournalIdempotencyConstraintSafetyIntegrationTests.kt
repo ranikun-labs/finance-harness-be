@@ -12,6 +12,9 @@ import org.springframework.beans.factory.annotation.Autowired
 import org.springframework.boot.test.context.SpringBootTest
 import org.springframework.boot.test.context.TestConfiguration
 import org.springframework.boot.webmvc.test.autoconfigure.AutoConfigureMockMvc
+import org.springframework.test.context.bean.override.mockito.MockitoSpyBean
+import org.mockito.Mockito
+import labs.ranikun.finance.journal.application.JournalIdempotencyRecovery
 import org.springframework.context.annotation.Bean
 import org.springframework.context.annotation.Import
 import org.springframework.context.annotation.Primary
@@ -28,7 +31,7 @@ import java.util.UUID
 
 @AutoConfigureMockMvc
 @SpringBootTest
-@Import(TestcontainersConfiguration::class, FixedJournalIdTestConfiguration::class, RawJournalInsertTestConfiguration::class)
+@Import(TestcontainersConfiguration::class, FixedJournalIdTestConfiguration::class, NoWriteJournalStoreTestConfiguration::class)
 @ActiveProfiles("test")
 class JournalIdempotencyConstraintSafetyIntegrationTests {
 
@@ -37,6 +40,9 @@ class JournalIdempotencyConstraintSafetyIntegrationTests {
 
     @Autowired
     lateinit var jdbcTemplate: JdbcTemplate
+
+    @MockitoSpyBean
+    lateinit var journalIdempotencyRecovery: JournalIdempotencyRecovery
 
     @BeforeEach
     fun clearRows() {
@@ -71,8 +77,8 @@ class JournalIdempotencyConstraintSafetyIntegrationTests {
     }
 
     /**
-     * 가드(`JournalPersistence`의 존재 확인)를 우회해 `journals` 기본키 위반을 실제로 만든다.
-     * 그래서 이 시험은 저장소가 던진 DataIntegrityViolationException이 패자 복구로 오인되지 않는지를 본다.
+     * 본문 저장을 아무것도 쓰지 않게 대체해, 실제 JPA 기록 INSERT가 `uq_journal_idempotency_records_journal_id`에 걸리게 한다.
+     * 이 제약은 같은 키 중복(namespace)이 아니므로 패자 복구가 호출되면 안 된다. 응답 500만으로는 구분되지 않아 복구 호출도 본다.
      */
     @Test
     fun unrelatedJournalPrimaryKeyViolationFailsClosedWithoutRecoveryOrIdempotencyRecord() {
@@ -97,6 +103,7 @@ class JournalIdempotencyConstraintSafetyIntegrationTests {
             .andExpect(jsonPath("$.code").value("internal_error"))
             .andExpect(jsonPath("$.journalId").doesNotExist())
 
+        Mockito.verify(journalIdempotencyRecovery, Mockito.never()).find(Mockito.any(), Mockito.anyString(), Mockito.anyString())
         assertThat(jdbcTemplate.queryForObject("SELECT count(*) FROM journals", Int::class.java)).isEqualTo(1)
         assertThat(jdbcTemplate.queryForObject("SELECT count(*) FROM journal_idempotency_records", Int::class.java))
             .isEqualTo(1)
@@ -108,20 +115,13 @@ class JournalIdempotencyConstraintSafetyIntegrationTests {
 }
 
 @TestConfiguration(proxyBeanMethods = false)
-class RawJournalInsertTestConfiguration {
+class NoWriteJournalStoreTestConfiguration {
 
     @Bean
     @Primary
-    fun rawJournalInsertStore(jdbcTemplate: JdbcTemplate): JournalStore = object : JournalStore {
-        override fun save(journalId: UUID, owner: IdentityUserId, command: JournalCreateCommand) {
-            // 가드 없이 바로 INSERT한다. 같은 id 행이 있으면 기본키 위반(DataIntegrityViolationException)이 난다.
-            jdbcTemplate.update(
-                "INSERT INTO journals (id, identity_user_id, type, occurred_at, occurred_local_at, " +
-                    "occurred_time_zone, created_at, updated_at) VALUES (?, ?, 'investment', now(), localtimestamp, 'Asia/Seoul', now(), now())",
-                journalId,
-                owner.value,
-            )
-        }
+    fun noWriteJournalStore(): JournalStore = object : JournalStore {
+        // 본문을 쓰지 않는다. 그러면 실패 지점은 기록 INSERT의 journal_id 제약 하나뿐이다.
+        override fun save(journalId: UUID, owner: IdentityUserId, command: JournalCreateCommand) = Unit
     }
 }
 

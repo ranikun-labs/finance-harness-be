@@ -68,6 +68,10 @@ class DynamoDbJournalCreateUnitAdapterMappingTests {
             assertThat(item.put().conditionExpression()).isEqualTo("attribute_not_exists(#pk)")
         }
         assertThat(items[0].put().item()["sk"]!!.s()).isEqualTo("JOURNAL#" + journalId)
+        // 저장 형식 고정: 유형은 wireValue, 시각은 고정 자릿수 문자열.
+        assertThat(items[0].put().item()["type"]!!.s()).isEqualTo("study")
+        assertThat(items[0].put().item()["occurredAt"]!!.s()).isEqualTo("2026-08-12T05:30:00.000000Z")
+        assertThat(items[0].put().item()["occurredLocalAt"]!!.s()).isEqualTo("2026-08-12T14:30:00.000000")
         assertThat(items[1].put().item()["sk"]!!.s()).startsWith("IDEM#journal.create.v1#")
     }
 

@@ -52,7 +52,7 @@ class JpaJournalCreateUnitPortContractIntegrationTests : JournalCreateUnitPortCo
         jdbcTemplate.update("DELETE FROM journals")
     }
 
-    override fun failNextRecordWrite() {
+    override fun failNextRecordWrite(owner: IdentityUserId, idempotencyKey: String) {
         recordFailure.armed = true
     }
 
