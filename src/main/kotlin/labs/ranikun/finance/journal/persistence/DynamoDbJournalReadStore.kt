@@ -8,7 +8,6 @@ import labs.ranikun.finance.journal.application.JournalReadStore
 import org.springframework.beans.factory.annotation.Value
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty
 import org.springframework.context.annotation.Primary
-import org.springframework.core.env.Environment
 import org.springframework.dao.DataAccessException
 import org.springframework.dao.TransientDataAccessResourceException
 import org.springframework.stereotype.Component
@@ -37,8 +36,7 @@ const val JOURNAL_READ_STORE_DYNAMODB_ENABLED = "enabled"
  * - UnprocessedKeys는 유한 횟수만 재시도하고, 그래도 남으면 실패한다. 부분 결과를 정상처럼 돌려주지 않는다.
  * - Scan은 쓰지 않는다. 사용자 파티션 밖을 읽지 않는다.
  *
- * 시작 시 거부: 이 조회를 켜려면 생성 단위 DynamoDB 구현과 `finance.journal.idempotency.store=dynamodb`가 같이 켜져 있어야 한다.
- * 조회만 켜고 생성이 PostgreSQL이면 방금 만든 저널이 목록에 없으므로 기동을 실패시킨다.
+ * 다른 저널 스위치와 함께만 켤 수 있다([JournalDynamoDbSwitchGuard]). 생성이 PostgreSQL이면 방금 만든 저널이 목록에 없다.
  */
 @Component
 @Primary
@@ -46,19 +44,8 @@ const val JOURNAL_READ_STORE_DYNAMODB_ENABLED = "enabled"
 class DynamoDbJournalReadStore(
     private val client: DynamoDbClient,
     private val properties: JournalIdempotencyDynamoDbProperties,
-    environment: Environment,
     @Value("\${finance.journal.read-store.dynamodb.max-unprocessed-retries:3}") private val maxUnprocessedRetries: Int,
 ) : JournalReadStore {
-
-    init {
-        check(environment.getProperty(JOURNAL_IDEMPOTENCY_STORE_FULL_KEY) == "dynamodb") {
-            "finance.journal.read-store.dynamodb.enabled=true 는 finance.journal.idempotency.store=dynamodb 와 함께 켜야 한다."
-        }
-        check(environment.getProperty(JOURNAL_CREATE_UNIT_DYNAMODB_FULL_KEY) == "true") {
-            "finance.journal.read-store.dynamodb.enabled=true 는 finance.journal.create-unit.dynamodb.enabled=true 와 함께 켜야 한다. " +
-                "생성이 PostgreSQL이면 방금 만든 저널이 목록에 보이지 않는다."
-        }
-    }
 
     override fun findDetail(owner: IdentityUserId, journalId: UUID): JournalDetailRecord? {
         val item = liveBody(owner, journalId) ?: return null
@@ -247,8 +234,6 @@ class DynamoDbJournalReadStore(
         private const val RETRY_BACKOFF_MILLIS = 20L
         private const val OCC_PREFIX = "OCC#"
         private const val ATTR_SK_NAME = "sk"
-        private const val JOURNAL_IDEMPOTENCY_STORE_FULL_KEY = "finance.journal.idempotency.store"
-        private const val JOURNAL_CREATE_UNIT_DYNAMODB_FULL_KEY = "finance.journal.create-unit.dynamodb.enabled"
 
         private const val ATTR_JOURNAL_ID = DynamoDbJournalCreateUnitAdapter.ATTR_JOURNAL_ID
         private const val ATTR_TYPE = DynamoDbJournalCreateUnitAdapter.ATTR_TYPE

@@ -10,11 +10,13 @@ import labs.ranikun.finance.journal.application.ResolvedJournalTime
 import labs.ranikun.finance.journal.domain.JournalAction
 import labs.ranikun.finance.journal.domain.JournalEmotion
 import org.assertj.core.api.Assertions.assertThat
+import org.mockito.ArgumentMatchers.any
 import org.mockito.Mockito
-import org.springframework.mock.env.MockEnvironment
 import software.amazon.awssdk.services.dynamodb.DynamoDbClient
 import software.amazon.awssdk.services.dynamodb.model.AttributeValue
+import software.amazon.awssdk.services.dynamodb.model.PutItemRequest
 import software.amazon.awssdk.services.dynamodb.model.QueryRequest
+import software.amazon.awssdk.services.dynamodb.model.TransactWriteItemsRequest
 import software.amazon.awssdk.services.dynamodb.model.UpdateItemRequest
 import java.time.Clock
 import java.time.Instant
@@ -22,12 +24,7 @@ import java.time.LocalDateTime
 import java.time.ZoneId
 import java.time.ZoneOffset
 import java.util.UUID
-
-/** 저널 DynamoDB 스위치가 모두 켜진 설정. */
-internal fun dynamoDbJournalEnvironment(): MockEnvironment = MockEnvironment()
-    .withProperty("finance.journal.idempotency.store", "dynamodb")
-    .withProperty("finance.journal.create-unit.dynamodb.enabled", "true")
-    .withProperty("finance.journal.read-store.dynamodb.enabled", "true")
+import java.util.concurrent.atomic.AtomicBoolean
 
 /** 시험이 정한 시각을 돌려주는 시계. 정하지 않으면 실제 시각이다. */
 internal class SettableClock(var fixed: Instant? = null) : Clock() {
@@ -46,7 +43,8 @@ internal class DynamoDbJournalMutationTestStore {
     /** 실패 주입용 spy. 호출은 실제 DynamoDB Local로 간다. */
     val client: DynamoDbClient = Mockito.spy(DynamoDbLocalFixture.clientForTest())
     val clock = SettableClock()
-    val mutations = DynamoDbJournalMutationUnitAdapter(client, properties, dynamoDbJournalEnvironment(), clock)
+    val mutations = DynamoDbJournalMutationUnitAdapter(client, properties, clock)
+    val retrospectives = DynamoDbJournalRetrospectiveAdapter(client, properties, clock)
     val deletedList = DynamoDbJournalDeletedListAdapter(client, properties)
 
     private val creates = DynamoDbJournalCreateUnitAdapter(
@@ -88,6 +86,33 @@ internal class DynamoDbJournalMutationTestStore {
         )
     }
 
+    /** 저널 본문의 리비전과 삭제 표시만 직접 바꾼다. 목록 항목은 그대로다. */
+    fun changeBody(owner: IdentityUserId, journalId: UUID, revision: Long, deleted: Boolean) {
+        val deletedAt = mapOf(":d" to AttributeValue.builder().s("2026-08-12T05:40:00.000000Z").build())
+        updateBody(
+            owner, journalId, if (deleted) "SET revision = :v, deletedAt = :d" else "SET revision = :v REMOVE deletedAt",
+            AttributeValue.builder().n(revision.toString()).build(),
+            if (deleted) deletedAt else emptyMap(),
+        )
+    }
+
+    fun putRaw(item: Map<String, AttributeValue>) {
+        DynamoDbLocalFixture.clientForTest().putItem(PutItemRequest.builder().tableName(tableName).item(item).build())
+    }
+
+    /**
+     * 다음 트랜잭션 쓰기가 전송되기 직전에 [competitor]를 끝까지 실행한다. 판정용 읽기는 이미 끝난 뒤이므로
+     * 경쟁 변경이 읽기와 쓰기 사이에 커밋된 상황이 매번 똑같이 만들어진다.
+     */
+    fun beforeNextWrite(competitor: () -> Unit) {
+        val real = DynamoDbLocalFixture.clientForTest()
+        val pending = AtomicBoolean(true)
+        Mockito.doAnswer { call ->
+            if (pending.compareAndSet(true, false)) competitor()
+            real.transactWriteItems(call.getArgument<TransactWriteItemsRequest>(0))
+        }.`when`(client).transactWriteItems(any(TransactWriteItemsRequest::class.java))
+    }
+
     fun body(owner: IdentityUserId, journalId: UUID): Map<String, AttributeValue> {
         val key = DynamoDbJournalCreateUnitAdapter.journalKey(owner, journalId)
         return DynamoDbLocalFixture.rawItem(tableName, key.getValue("pk").s(), key.getValue("sk").s())
@@ -111,11 +136,7 @@ internal class DynamoDbJournalMutationTestStore {
      * 활성 본문은 `OCC#` 하나만, 삭제된 본문은 `DEL#` 하나만 있어야 하고 키·유형·리비전이 본문과 같아야 한다.
      */
     fun assertListItemsMatchBodies(owner: IdentityUserId) {
-        val pk = DynamoDbJournalIdempotencyRepositoryAdapter.partitionKey(owner.value)
-        val items = DynamoDbLocalFixture.clientForTest().queryPaginator(
-            QueryRequest.builder().tableName(tableName).consistentRead(true).keyConditionExpression("pk = :pk")
-                .expressionAttributeValues(mapOf(":pk" to AttributeValue.builder().s(pk).build())).build(),
-        ).items().toList()
+        val items = partition(owner)
         fun sk(item: Map<String, AttributeValue>) = item.getValue("sk").s()
         val expected = items.filter { sk(it).startsWith("JOURNAL#") }.associate { body ->
             val id = body.getValue("journalId").s()
@@ -134,6 +155,15 @@ internal class DynamoDbJournalMutationTestStore {
             )
         }
         assertThat(actual).isEqualTo(expected)
+    }
+
+    /** 소유자 파티션의 모든 항목. */
+    fun partition(owner: IdentityUserId): List<Map<String, AttributeValue>> {
+        val pk = DynamoDbJournalIdempotencyRepositoryAdapter.partitionKey(owner.value)
+        return DynamoDbLocalFixture.clientForTest().queryPaginator(
+            QueryRequest.builder().tableName(tableName).consistentRead(true).keyConditionExpression("pk = :pk")
+                .expressionAttributeValues(mapOf(":pk" to AttributeValue.builder().s(pk).build())).build(),
+        ).items().toList()
     }
 
     private fun updateBody(

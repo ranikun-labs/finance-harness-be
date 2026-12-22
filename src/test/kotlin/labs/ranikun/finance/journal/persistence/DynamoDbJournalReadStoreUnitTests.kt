@@ -8,7 +8,6 @@ import org.junit.jupiter.api.Test
 import org.mockito.ArgumentMatchers.any
 import org.mockito.Mockito
 import org.springframework.dao.TransientDataAccessResourceException
-import org.springframework.mock.env.MockEnvironment
 import software.amazon.awssdk.services.dynamodb.DynamoDbClient
 import software.amazon.awssdk.services.dynamodb.model.AttributeValue
 import software.amazon.awssdk.services.dynamodb.model.BatchGetItemRequest
@@ -34,13 +33,9 @@ class DynamoDbJournalReadStoreUnitTests {
     private val idC = UUID.fromString("0190e8f0-8a00-7000-8000-0000000000e3")
 
     private val client: DynamoDbClient = Mockito.mock(DynamoDbClient::class.java)
-    private val environment = MockEnvironment()
-        .withProperty("finance.journal.idempotency.store", "dynamodb")
-        .withProperty("finance.journal.create-unit.dynamodb.enabled", "true")
     private val store = DynamoDbJournalReadStore(
         client,
         JournalIdempotencyDynamoDbProperties(tableName = table, region = "us-east-1"),
-        environment,
         maxUnprocessedRetries = 2,
     )
 

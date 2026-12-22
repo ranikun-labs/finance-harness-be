@@ -24,6 +24,7 @@ class JournalIdempotencyStoreSelectionTests {
 
     private val runner = ApplicationContextRunner()
         .withUserConfiguration(
+            JournalDynamoDbSwitchGuard::class.java,
             JournalIdempotencyDynamoDbConfiguration::class.java,
             DynamoDbJournalIdempotencyRepositoryAdapter::class.java,
             JpaJournalIdempotencyRepositoryAdapter::class.java,
@@ -49,12 +50,23 @@ class JournalIdempotencyStoreSelectionTests {
         .withBean(JournalIdempotencyRecovery::class.java, { Mockito.mock(JournalIdempotencyRecovery::class.java) })
         .withBean(JournalIdempotencyConstraintViolationDetector::class.java, { JournalIdempotencyConstraintViolationDetector() })
 
-    private val dynamoProperties = arrayOf(
+    /** 다른 저널 스위치는 끄고 멱등성 저장소만 DynamoDB로 고른 부분 조합. */
+    private val storeOnlyProperties = arrayOf(
         "finance.journal.idempotency.store=dynamodb",
         "finance.journal.idempotency.dynamodb.table-name=finance-idem-test",
         "finance.journal.idempotency.dynamodb.region=us-east-1",
         "finance.journal.idempotency.dynamodb.endpoint=http://127.0.0.1:1",
     )
+
+    private val otherSwitches = arrayOf(
+        "finance.journal.create-unit.dynamodb.enabled=true",
+        "finance.journal.read-store.dynamodb.enabled=true",
+        "finance.journal.mutation.dynamodb.enabled=true",
+        "finance.journal.retrospective.dynamodb.enabled=true",
+    )
+
+    /** 저널 DynamoDB 스위치를 모두 켠 조합. 어댑터는 각 runner에 등록한 것만 만들어진다. */
+    private val dynamoProperties = arrayOf(*storeOnlyProperties, *otherSwitches)
 
     @Test
     fun flagMissingKeepsJpaAndCreatesNoDynamoDbClient() {
@@ -147,7 +159,7 @@ class JournalIdempotencyStoreSelectionTests {
 
     @Test
     fun dynamoDbFlagRemovesCreateUnitPortSoCreateServiceFailsToStart() {
-        // 본문은 PostgreSQL, 멱등성 기록은 DynamoDB로 갈라지는 혼합 조합은 생성 단위 포트를 제공하지 않는다.
+        // JPA 생성 단위는 DynamoDB 저장소에서 대신 쓰이지 않는다(본문은 PostgreSQL, 기록은 DynamoDB로 갈라지는 것을 막는다).
         // 어댑터가 등록된 runner에서 실패해야 조건 애노테이션이 포트를 실제로 끈다는 뜻이 된다.
         createServiceRunner.withPropertyValues(*dynamoProperties, "spring.profiles.active=test").run { context ->
             assertThat(context).hasFailed()
@@ -196,12 +208,11 @@ class JournalIdempotencyStoreSelectionTests {
         .withBean(Clock::class.java, { Clock.systemUTC() })
 
     @Test
-    fun createUnitDynamoDbAdapterStaysUnregisteredWithoutExplicitFlag() {
-        // store=dynamodb만으로는 포트가 생기지 않는다. 명시 플래그가 꺼져 있으면 생성 서비스 기동이 실패해야 한다.
-        dynamoCreateUnitRunner.withPropertyValues(*dynamoProperties, "spring.profiles.active=test").run { context ->
-            assertThat(context).hasNotFailed()
-            assertThat(context).doesNotHaveBean(DynamoDbJournalCreateUnitAdapter::class.java)
-            assertThat(context).doesNotHaveBean(JournalCreateUnitPort::class.java)
+    fun dynamoDbStoreWithoutTheExplicitCreateUnitFlagIsRejected() {
+        // store=dynamodb만으로는 생성 단위가 DynamoDB로 바뀌지 않는다. 그 상태로 기동하지 못하고 빠진 플래그를 알려야 한다.
+        dynamoCreateUnitRunner.withPropertyValues(*storeOnlyProperties, "spring.profiles.active=test").run { context ->
+            assertThat(context).hasFailed()
+            assertThat(context.startupFailure).hasStackTraceContaining("finance.journal.create-unit.dynamodb.enabled=true")
         }
     }
 
@@ -210,7 +221,6 @@ class JournalIdempotencyStoreSelectionTests {
         dynamoCreateUnitRunner.withPropertyValues(
             *dynamoProperties,
             "spring.profiles.active=test",
-            "finance.journal.create-unit.dynamodb.enabled=true",
         ).run { context ->
             assertThat(context).hasNotFailed()
             assertThat(context).hasSingleBean(JournalCreateUnitPort::class.java)
@@ -221,12 +231,13 @@ class JournalIdempotencyStoreSelectionTests {
     }
 
     @Test
-    fun createUnitDynamoDbFlagWithJpaStoreFailsFastBecauseNoDynamoDbClient() {
+    fun createUnitDynamoDbFlagWithJpaStoreIsRejected() {
         dynamoCreateUnitRunner.withPropertyValues(
             "finance.journal.create-unit.dynamodb.enabled=true",
             "finance.journal.idempotency.store=jpa",
         ).run { context ->
             assertThat(context).hasFailed()
+            assertThat(context.startupFailure).hasStackTraceContaining("finance.journal.idempotency.store=dynamodb")
         }
     }
 
@@ -234,6 +245,7 @@ class JournalIdempotencyStoreSelectionTests {
     fun dynamoDbFlagFailsWhenTableOrRegionMissing() {
         runner.withPropertyValues(
             "finance.journal.idempotency.store=dynamodb",
+            *otherSwitches,
             "finance.journal.idempotency.dynamodb.region=us-east-1",
             "spring.profiles.active=local",
         ).run { context ->

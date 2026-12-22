@@ -15,9 +15,9 @@ import java.net.URI
  * 플래그가 꺼져 있으면 DynamoDbClient 빈도, AWS 자격 증명·리전도 필요 없다.
  *
  * 주의: 이 플래그만 켜면 멱등성 기록은 DynamoDB에, 저널 행은 PostgreSQL에 써서 두 저장소로 갈라진다.
- * 그래서 생성 단위 포트 빈은 별도 명시 플래그(`finance.journal.create-unit.dynamodb.enabled`)가 있을 때만 DynamoDB로 등록된다.
- * 남은 전환 조건: 저널 회고 경로가 아직 PostgreSQL에만 있다(조회와 수정·삭제·복구·삭제 목록은 별도 스위치).
- * 회고가 옮겨지기 전까지 운영·DEV에서 켜지 않는다. 지금은 local·test 프로필 밖에서 기동을 실패시킨다.
+ * 그래서 저널 DynamoDB 스위치는 모두 함께만 켤 수 있다([JournalDynamoDbSwitchGuard]).
+ * 저널 경로의 구현은 모두 있지만 기존 데이터 이관과 운영 검증이 없다. 그때까지 local·test 프로필 밖에서 기동을 실패시킨다.
+ * 남은 조건은 `docs/dynamodb-readstore-design.md`의 "켜기 전 남은 조건"이다.
  */
 @Configuration(proxyBeanMethods = false)
 @ConditionalOnProperty(prefix = JOURNAL_IDEMPOTENCY_STORE_PREFIX, name = [JOURNAL_IDEMPOTENCY_STORE_NAME], havingValue = "dynamodb")
@@ -31,8 +31,8 @@ class JournalIdempotencyDynamoDbConfiguration(
         val profiles = environment.activeProfiles.map { it.lowercase() }.toSet()
         check(profiles.isNotEmpty() && profiles.all { it in ALLOWED_PROFILES }) {
             "finance.journal.idempotency.store=dynamodb 는 local 또는 test 프로필에서만 켤 수 있다. " +
-                "남은 전환 조건: 저널 회고 경로가 아직 PostgreSQL에만 있다. " +
-                "회고가 DynamoDB로 옮겨진 뒤에 운영 프로필 허용을 검토한다."
+                "남은 전환 조건: 기존 PostgreSQL 저널의 이관과 운영 검증이 끝나지 않았다. " +
+                "docs/dynamodb-readstore-design.md 의 '켜기 전 남은 조건'을 닫은 뒤에 운영 프로필 허용을 검토한다."
         }
         check(properties.tableName.isNotBlank()) {
             "finance.journal.idempotency.dynamodb.table-name 이 비어 있다."
