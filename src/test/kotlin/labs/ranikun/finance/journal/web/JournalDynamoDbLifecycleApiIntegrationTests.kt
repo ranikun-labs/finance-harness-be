@@ -183,7 +183,8 @@ class JournalDynamoDbLifecycleApiIntegrationTests {
         val key = mapOf("pk" to "USER#$owner", "sk" to "JOURNAL#$id").mapValues { AttributeValue.builder().s(it.value).build() }
         val table = context.environment.getRequiredProperty("finance.journal.idempotency.dynamodb.table-name")
         DynamoDbLocalFixture.clientForTest().deleteItem(DeleteItemRequest.builder().tableName(table).key(key).build())
-        val orphans = context.getBean(MeterRegistry::class.java).get("ranikun.journal.idempotency.orphans").counter()
+        val orphans = context.getBean(MeterRegistry::class.java).get("ranikun.journal.idempotency.orphans")
+            .tag("operation", "create").counter()
         assertThat(orphans.count()).isZero()
 
         assertProblem(send(create("orphan"), owner), 404, "journal_not_found")

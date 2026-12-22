@@ -76,7 +76,7 @@ class DynamoDbJournalRetrospectiveAdapter(
         val ids = listIds(owner, journalId, limit)
         val bodies = ids.chunked(BATCH_LIMIT).flatMap { batchGet(owner, journalId, it) }.associateBy { it.retrospectiveId }
         // 본문과 목록 항목은 함께만 쓰이고 지워지지 않는다. 본문이 없으면 자료가 깨진 것이므로 조용히 빼지 않는다.
-        return ids.map { bodies[it] ?: throw IllegalStateException("Journal retrospective list item has no body item.") }
+        return ids.map { bodies[it] ?: throw missingBody(DynamoDbJournalMetrics.RETROSPECTIVE_LIST, "list item") }
     }
 
     override fun detail(owner: IdentityUserId, journalId: UUID, retrospectiveId: UUID): JournalRetrospective? {
@@ -92,7 +92,7 @@ class DynamoDbJournalRetrospectiveAdapter(
         val record = getItem(idempotencyKey(owner, journalId, request.idempotencyKey), "append")
         if (record != null) {
             val previous = findBody(owner, journalId, UUID.fromString(str(record, ATTR_RETROSPECTIVE_ID)), "append")
-                ?: throw IllegalStateException("Journal retrospective idempotency item has no body item.")
+                ?: throw missingBody("append", "idempotency item")
             return if (previous.content == request.content) {
                 JournalRetrospectiveAppendResult.Replayed(previous)
             } else {
@@ -110,6 +110,12 @@ class DynamoDbJournalRetrospectiveAdapter(
             request.content,
         )
         return if (write(request, retrospective)) JournalRetrospectiveAppendResult.Appended(retrospective) else null
+    }
+
+    /** 요청마다 한 번만 센다. 응답은 일반 서버 오류 그대로다. */
+    private fun missingBody(operation: String, source: String): IllegalStateException {
+        metrics.orphanFound(operation)
+        return IllegalStateException("$SUBJECT $source has no body item.")
     }
 
     /** 저장됐으면 true, 저널 변경이나 같은 키의 승자에게 져서 아무것도 쓰이지 않았으면 false. */
