@@ -87,6 +87,7 @@ class DynamoDbJournalCreateUnitAdapter(
         val journalId = journalIdGenerator.generate()
         val now = Instant.now(clock).truncatedTo(ChronoUnit.MICROS)
         val journalItem = journalItem(owner, journalId, request.command, now)
+        val listItem = listItem(owner, journalId, request.command)
         val idempotencyItem = idemKeyOf(owner, request.idempotencyKey) + mapOf(
             DynamoDbJournalIdempotencyRepositoryAdapter.ATTR_IDENTITY_USER_ID to s(owner.value),
             DynamoDbJournalIdempotencyRepositoryAdapter.ATTR_OPERATION to s(JOURNAL_CREATE_OPERATION),
@@ -100,6 +101,7 @@ class DynamoDbJournalCreateUnitAdapter(
             .transactItems(
                 TransactWriteItem.builder().put(putIfAbsent(journalItem)).build(),
                 TransactWriteItem.builder().put(putIfAbsent(idempotencyItem)).build(),
+                TransactWriteItem.builder().put(putIfAbsent(listItem)).build(),
             )
             .build()
         try {
@@ -161,9 +163,12 @@ class DynamoDbJournalCreateUnitAdapter(
         val reasons: List<String> = exception.cancellationReasons().map(CancellationReason::code)
         val bodyReason = reasons.getOrNull(BODY_INDEX)
         val recordReason = reasons.getOrNull(RECORD_INDEX)
+        val listReason = reasons.getOrNull(LIST_INDEX)
         return when {
             recordReason == CONDITIONAL_CHECK_FAILED -> JournalIdempotencyNamespaceViolationException()
             bodyReason == CONDITIONAL_CHECK_FAILED -> IllegalStateException("Journal id collided; nothing was written.")
+            // 목록 항목 키는 (시각, id)라 충돌은 같은 id 재사용뿐이다. 정상 경로에서는 일어나지 않는다.
+            listReason == CONDITIONAL_CHECK_FAILED -> IllegalStateException("Journal list key collided; nothing was written.")
             recordReason == TRANSACTION_CONFLICT -> {
                 // 승자가 이미 기록됐으면 패자로 처리해 서비스가 승자를 찾게 한다. 아니면 재시도 가능한 일시 실패다.
                 if (findRecord(owner, idempotencyKey) != null) {
@@ -183,6 +188,24 @@ class DynamoDbJournalCreateUnitAdapter(
         .conditionExpression("attribute_not_exists(#pk)")
         .expressionAttributeNames(mapOf("#pk" to DynamoDbJournalIdempotencyRepositoryAdapter.ATTR_PK))
         .build()
+
+    /**
+     * 목록 항목: 같은 소유자 파티션의 `OCC#<발생 시각 고정 자릿수>#<id>`. 기본 키 Query를 역순으로 읽으면 최신순이 된다.
+     * 생성 트랜잭션에 함께 쓰므로 본문·기록과 같이 성공하거나 같이 취소된다. 본문이 정본이며 목록 항목은 색인이다.
+     */
+    private fun listItem(
+        owner: IdentityUserId,
+        journalId: UUID,
+        command: JournalCreateCommand,
+    ): Map<String, AttributeValue> = listKey(owner, command.occurredAt.occurredAt, journalId) + mapOf(
+        ATTR_JOURNAL_ID to s(journalId.toString()),
+        ATTR_TYPE to s(command.typeWireValue()),
+    )
+
+    private fun JournalCreateCommand.typeWireValue(): String = when (this) {
+        is JournalCreateCommand.Investment -> JournalType.INVESTMENT.wireValue
+        is JournalCreateCommand.Study -> JournalType.STUDY.wireValue
+    }
 
     private fun journalItem(
         owner: IdentityUserId,
@@ -244,6 +267,7 @@ class DynamoDbJournalCreateUnitAdapter(
 
         private const val BODY_INDEX = 0
         private const val RECORD_INDEX = 1
+        private const val LIST_INDEX = 2
         private const val CONDITIONAL_CHECK_FAILED = "ConditionalCheckFailed"
         private const val TRANSACTION_CONFLICT = "TransactionConflict"
         private val THROTTLING_REASONS = setOf("ThrottlingError", "ProvisionedThroughputExceeded")
@@ -258,6 +282,14 @@ class DynamoDbJournalCreateUnitAdapter(
                 .s(DynamoDbJournalIdempotencyRepositoryAdapter.partitionKey(owner.value)).build(),
             DynamoDbJournalIdempotencyRepositoryAdapter.ATTR_SK to AttributeValue.builder()
                 .s(DynamoDbJournalIdempotencyRepositoryAdapter.sortKey(JOURNAL_CREATE_OPERATION, idempotencyKey)).build(),
+        )
+
+        /** 목록 항목 키. 시각은 UTC 고정 자릿수라 문자열 순서가 시간 순서와 같고, 같은 시각은 id 문자열 순서로 정해진다. */
+        internal fun listKey(owner: IdentityUserId, occurredAt: Instant, journalId: UUID): Map<String, AttributeValue> = mapOf(
+            DynamoDbJournalIdempotencyRepositoryAdapter.ATTR_PK to AttributeValue.builder()
+                .s(DynamoDbJournalIdempotencyRepositoryAdapter.partitionKey(owner.value)).build(),
+            DynamoDbJournalIdempotencyRepositoryAdapter.ATTR_SK to AttributeValue.builder()
+                .s("OCC#" + CREATED_AT_FORMAT.format(occurredAt) + "#" + journalId).build(),
         )
 
         internal fun journalKey(owner: IdentityUserId, journalId: UUID): Map<String, AttributeValue> = mapOf(
