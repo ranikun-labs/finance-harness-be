@@ -62,7 +62,7 @@ class DynamoDbJournalCreateUnitAdapterMappingTests {
         val captor = ArgumentCaptor.forClass(TransactWriteItemsRequest::class.java)
         Mockito.verify(client).transactWriteItems(captor.capture())
         val items = captor.value.transactItems()
-        assertThat(items).hasSize(2)
+        assertThat(items).hasSize(3)
         items.forEach { item ->
             assertThat(item.put().tableName()).isEqualTo(tableName)
             assertThat(item.put().conditionExpression()).isEqualTo("attribute_not_exists(#pk)")
@@ -73,6 +73,9 @@ class DynamoDbJournalCreateUnitAdapterMappingTests {
         assertThat(items[0].put().item()["occurredAt"]!!.s()).isEqualTo("2026-08-12T05:30:00.000000Z")
         assertThat(items[0].put().item()["occurredLocalAt"]!!.s()).isEqualTo("2026-08-12T14:30:00.000000")
         assertThat(items[1].put().item()["sk"]!!.s()).startsWith("IDEM#journal.create.v1#")
+        // 목록 항목: 같은 파티션, 발생 시각 고정 자릿수 키, type은 wireValue.
+        assertThat(items[2].put().item()["sk"]!!.s()).isEqualTo("OCC#2026-08-12T05:30:00.000000Z#" + journalId)
+        assertThat(items[2].put().item()["type"]!!.s()).isEqualTo("study")
     }
 
     @Test
