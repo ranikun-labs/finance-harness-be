@@ -22,7 +22,7 @@ JDBC 구현이 기준이고, DynamoDB 구현은 `JournalReadStoreContractTests`�
 - 목록 항목을 읽은 뒤 본문을 BatchGetItem(ConsistentRead)으로 가져와 본문을 정본으로 삼는다. 본문이 없거나 `deletedAt`이 있으면 뺀다.
 - 빠진 만큼 `LastEvaluatedKey`가 없을 때까지 다음 Query 페이지를 읽는다. Scan은 쓰지 않는다.
 - type 필터는 목록 항목의 `type`으로 거른다(FilterExpression). 필터가 있어도 페이지 채우기 규칙은 같다.
-- 왕복 횟수: Query 한 번은 최소 100건(요청 크기보다 작으면 100)을 읽고, BatchGetItem은 후보 100건마다 한 번이다. 삭제 항목이 많아도 Query가 요청 크기만큼 반복되지 않는다. 호출 수 상한은 단위 시험으로 고정한다.
+- 왕복 횟수: Query 한 번은 최소 100건(요청 크기보다 작으면 100)을 읽고, BatchGetItem은 채워야 할 수에 맞춰 한 번에 25~100건(남은 후보가 적으면 그만큼)을 읽는다. 채워지면 멈춘다. 삭제 항목이 많아도 Query가 요청 크기만큼 반복되지 않는다. 호출 수 상한은 단위 시험으로 고정한다.
 - UnprocessedKeys는 유한 횟수만 재시도하고, 소진되면 실패한다. 부분 결과를 정상처럼 돌려주지 않는다.
 
 ### GSI·LSI와의 비교
@@ -146,7 +146,7 @@ DynamoDB 모드에서만 등록한다. SDK 클라이언트의 인터셉터 하�
 | `ranikun_dynamodb_conflict_retries_total` | `operation`(`edit`, `transition`, `append`) | 다른 쓰기에 져서 앱이 다시 판정한 횟수. 조건 실패와 `TransactionConflict`를 함께 센다 |
 | `ranikun_dynamodb_conflict_exhausted_total` | `operation`(`create`, `edit`, `transition`, `append`) | 다른 쓰기에 져서 요청이 일시 실패(500)로 끝난 건수. `create`는 다시 시도하지 않으므로 한 번 지고 승자도 없을 때, 나머지는 8회 모두 졌을 때다 |
 | `ranikun_dynamodb_batch_exhausted_total` | `operation`(`journal_list`, `retrospective_list`) | 재시도 뒤에도 `UnprocessedKeys`가 남아 목록 요청이 일시 실패(500)로 끝난 건수 |
-| `ranikun_journal_idempotency_orphans_total` | 없음 | 생성 멱등 기록이 가리킨 본문이 없는 건수 |
+| `ranikun_journal_idempotency_orphans_total` | `operation`(`create`, `append`, `retrospective_list`) | 기록은 있는데 본문이 없는 건수. `create`는 저널 생성의 멱등 기록(응답 404), `append`는 회고의 멱등 기록(500), `retrospective_list`는 회고 목록 항목(500)이다 |
 
 - `outcome`: `success`, `condition_failed`, `conflict`, `throttled`, `timeout`, `error`. 앞의 셋은 호출 하나로는 오류가 아니다. 다만 요청의 성공을 뜻하지는 않는다. 아래 두 경우는 요청이 500으로 끝나도 호출은 앞의 셋으로 남으므로 소진 지표로 따로 센다.
   - `BatchGetItem`은 일부 키를 못 읽어도 `success`다. 못 읽은 키가 끝까지 남으면 `batch_exhausted`다.
@@ -171,12 +171,14 @@ DynamoDB 모드에서만 등록한다. SDK 클라이언트의 인터셉터 하�
 | `..._idempotency_orphans_total` | 1건 이상 | 함께 쓰인 본문이 사라졌다. 자료 손상이나 잘못된 이관을 의심한다 | 긴급 |
 
 ## 켜기 전 남은 조건
+전환 검증 순서와 승인 주체는 [`dynamodb-cutover-plan.md`](dynamodb-cutover-plan.md)에 있다.
+
 1. 운영 프로필은 아직 막혀 있다. `local`·`test` 밖에서는 기동하지 않는다. 허용은 아래 조건을 닫은 뒤 따로 결정한다.
 2. 실제 DynamoDB에서 동시 회고 추가의 충돌 비율과 재시도 횟수를 측정하지 않았다. 지표는 있지만 측정값은 없다.
 3. 기존 PostgreSQL 데이터의 이관은 없다. DynamoDB로 만든 저널만 목록 항목이 있다.
 4. 테이블, IAM 권한, 실제 경보가 없다. readiness는 기동 뒤 장애를 보지 않으므로 경보가 먼저 필요하다. 위 제안의 임계값과 받을 사람도 정해야 한다.
 5. 키워드 검색용 색인은 이번 범위에서 제외했다.
-6. 민감 필드(reasoning, keyContent, 질문, 제목, 회고 본문)는 평문이다. 암호화는 RPL-424에서 다룬다.
+6. 민감 필드 암호화 조건은 RPL-424에서 정한다.
 
 ## 미결
 - 목록 항목 크기는 본문과 별개로 작다(journalId, type)이므로 400KB 한도 위험은 본문 쪽뿐이다.

@@ -1,6 +1,6 @@
 # 저널 생성 멱등성 저장소 DynamoDB 어댑터 (RPL-566)
 
-상태: 구현됨, 기본 꺼짐. 어떤 프로필에서도 켜지 않는다.
+상태: 구현됨, 기본 꺼짐. `local`·`test` 프로필에서만 켤 수 있다.
 
 ## 목적
 Finance 저장소를 나중에 DynamoDB로 옮길 수 있도록 첫 단위로 `JournalIdempotencyRepository` 포트의 DynamoDB 어댑터를 둔다.
@@ -20,7 +20,7 @@ PostgreSQL(JPA)이 기준 구현으로 남고, 두 어댑터는 같은 포트 �
 - 저널 생성 단위(create unit) 포트: `JournalCreateUnitPort`, JPA 구현(`JpaJournalCreateUnitAdapter`), DynamoDB 구현(`DynamoDbJournalCreateUnitAdapter`)이 있다.
 - DynamoDB 생성 단위 구현은 `finance.journal.create-unit.dynamodb.enabled=true`라는 **별도 명시 플래그** 뒤에만 등록된다. 기본값은 꺼짐이다.
 - 아직 켜면 안 되는 이유: 저널과 회고의 DynamoDB 구현은 모두 있지만 기존 데이터 이관과 실제 환경 검증이 없다. 남은 조건은 `dynamodb-readstore-design.md`의 "켜기 전 남은 조건"이다.
-- 멱등성 기록이 가리킨 본문이 없으면(데이터 불일치) 고정 코드 `journal_idempotency_orphan` 오류 로그와 `ranikun.journal.idempotency.orphans` 지표로 드러난다. 식별자는 남기지 않고 응답은 404 그대로다.
+- 멱등성 기록이 가리킨 본문이 없으면(데이터 불일치) 고정 코드 `journal_idempotency_orphan` 오류 로그와 `ranikun.journal.idempotency.orphans`(`operation=create`) 지표로 드러난다. 식별자는 남기지 않고 응답은 404 그대로다.
 - 운영·DEV 프로필 허용은 이 PR에 없다. `store=dynamodb`는 여전히 `local`·`test`에서만 기동된다.
 
 ## 생성 단위 DynamoDB 구현 (RPL-607)
@@ -38,7 +38,7 @@ PostgreSQL(JPA)이 기준 구현으로 남고, 두 어댑터는 같은 포트 �
 - 항목 크기: 본문 최대는 `JournalConstraints`(reasoning 4000자, keyContent 6000자, 질문 10개×500자)로 약 수십 KB라 400KB 한도 안에 든다.
 - 저장 형식: `type`은 `JournalType.wireValue`(investment·study), `occurredAt`은 UTC 고정 자릿수(마이크로초), `occurredLocalAt`은 로컬 고정 자릿수 문자열이다. 데이터가 없는 지금 통일했다.
 - journalId 유일성은 소유자 파티션 안에서만 보장한다. 파티션이 다르면 같은 id가 공존할 수 있다(서버 생성 UUIDv7이라 실제 충돌은 드물다).
-- 민감 필드(reasoning, keyContent, openQuestions, title)는 **평문**으로 저장한다. PostgreSQL 기존 수준과 같고, 암호화는 RPL-424에서 다룬다.
+- 민감 필드 암호화 조건은 RPL-424에서 정한다.
 - JPA 쪽 보강: `JpaJournalStore`는 같은 journalId 행이 있으면 `save`(merge)가 덮어쓰지 않도록 먼저 확인해 실패시킨다(트랜잭션 롤백).
 
 ## 공통 계약 시험
