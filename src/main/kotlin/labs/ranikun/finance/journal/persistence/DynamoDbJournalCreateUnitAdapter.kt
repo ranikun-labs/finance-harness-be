@@ -25,7 +25,6 @@ import software.amazon.awssdk.services.dynamodb.model.TransactWriteItemsRequest
 import software.amazon.awssdk.services.dynamodb.model.TransactionCanceledException
 import java.time.Clock
 import java.time.Instant
-import java.time.format.DateTimeFormatter
 import java.time.temporal.ChronoUnit
 import java.util.UUID
 
@@ -44,7 +43,7 @@ const val JOURNAL_CREATE_UNIT_DYNAMODB_ENABLED = "enabled"
  *   삭제 표시는 `deletedAt` 속성이다. 이 PR에서는 삭제를 쓰지 않는다.
  * - 멱등성 기록: [DynamoDbJournalIdempotencyRepositoryAdapter]와 같은 키·속성.
  *
- * 트랜잭션 조건: 두 Put 모두 `attribute_not_exists(pk)`. 둘 중 하나라도 실패하면 아무것도 쓰이지 않는다.
+ * 트랜잭션 조건: 세 Put(본문·기록·목록) 모두 `attribute_not_exists(pk)`. 둘 중 하나라도 실패하면 아무것도 쓰이지 않는다.
  * 취소 사유 해석(항목 순서: 0=본문, 1=멱등성 기록):
  * - 멱등성 기록 `ConditionalCheckFailed`: 같은 키의 승자가 먼저 썼다 → [JournalIdempotencyNamespaceViolationException].
  *   서비스가 기존 복구 경로로 승자를 찾는다(JPA 구현과 같은 전파 방식).
@@ -59,7 +58,7 @@ const val JOURNAL_CREATE_UNIT_DYNAMODB_ENABLED = "enabled"
  * 민감 필드: reasoning·keyContent·openQuestions는 평문으로 저장한다. PostgreSQL 기존 저장 수준과 같고,
  * 암호화는 이번 범위 밖이다(RPL-424 별도 설계).
  *
- * 조회·수정·삭제·회고는 아직 PostgreSQL을 읽는다. 따라서 이 어댑터는 명시 플래그가 켜졌을 때만 등록되며,
+ * 수정·삭제·회고와 삭제 목록은 아직 PostgreSQL을 읽는다(조회는 별도 스위치). 따라서 이 어댑터는 명시 플래그가 켜졌을 때만 등록되며,
  * 기본값은 꺼짐이다. 플래그를 켠 상태의 동시 패자 복구는 [labs.ranikun.finance.journal.application.JournalIdempotencyRecovery]가
  * PostgreSQL 잠금을 거치므로 그 경로가 전환되기 전에는 운영·DEV에서 켜지 않는다.
  * `store=dynamodb`와 함께 쓰여야 하며, DynamoDbClient 빈이 없으면 기동이 실패한다(fail-fast).
@@ -147,7 +146,7 @@ class DynamoDbJournalCreateUnitAdapter(
             throw translateDynamoDbFailure("replay", exception)
         }
         if (item.isNullOrEmpty()) {
-            // 멱등성 기록은 있는데 본문이 없다. 두 항목은 한 트랜잭션으로만 쓰이므로 정상 경로에서는 일어나지 않는다.
+            // 멱등성 기록은 있는데 본문이 없다. 세 항목은 한 트랜잭션으로만 쓰이므로 정상 경로에서는 일어나지 않는다.
             throw IllegalStateException("Journal create record points to a missing journal body.")
         }
         if (item.containsKey(ATTR_DELETED_AT)) {
@@ -217,8 +216,8 @@ class DynamoDbJournalCreateUnitAdapter(
         val common = journalKey(owner, journalId) + mapOf(
             ATTR_JOURNAL_ID to s(journalId.toString()),
             ATTR_IDENTITY_USER_ID to s(owner.value),
-            ATTR_OCCURRED_AT to s(CREATED_AT_FORMAT.format(time.occurredAt)),
-            ATTR_OCCURRED_LOCAL_AT to s(LOCAL_TIME_FORMAT.format(time.occurredLocalAt)),
+            ATTR_OCCURRED_AT to s(JournalTimeKey.ofInstant(time.occurredAt)),
+            ATTR_OCCURRED_LOCAL_AT to s(JournalTimeKey.ofLocal(time.occurredLocalAt)),
             ATTR_OCCURRED_TIME_ZONE to s(time.occurredTimeZone),
             ATTR_CREATED_AT to s(CREATED_AT_FORMAT.format(now)),
             ATTR_UPDATED_AT to s(CREATED_AT_FORMAT.format(now)),
@@ -275,7 +274,6 @@ class DynamoDbJournalCreateUnitAdapter(
         private const val MESSAGE_TRANSIENT_CONFLICT = "Journal create DynamoDB transaction conflicted with another write."
 
         private val CREATED_AT_FORMAT = DynamoDbJournalIdempotencyRepositoryAdapter.CREATED_AT_FORMAT
-        private val LOCAL_TIME_FORMAT: DateTimeFormatter = DateTimeFormatter.ofPattern("uuuu-MM-dd'T'HH:mm:ss.SSSSSS")
 
         internal fun idemKeyOf(owner: IdentityUserId, idempotencyKey: String): Map<String, AttributeValue> = mapOf(
             DynamoDbJournalIdempotencyRepositoryAdapter.ATTR_PK to AttributeValue.builder()
@@ -289,7 +287,7 @@ class DynamoDbJournalCreateUnitAdapter(
             DynamoDbJournalIdempotencyRepositoryAdapter.ATTR_PK to AttributeValue.builder()
                 .s(DynamoDbJournalIdempotencyRepositoryAdapter.partitionKey(owner.value)).build(),
             DynamoDbJournalIdempotencyRepositoryAdapter.ATTR_SK to AttributeValue.builder()
-                .s("OCC#" + CREATED_AT_FORMAT.format(occurredAt) + "#" + journalId).build(),
+                .s("OCC#" + JournalTimeKey.ofInstant(occurredAt) + "#" + journalId).build(),
         )
 
         internal fun journalKey(owner: IdentityUserId, journalId: UUID): Map<String, AttributeValue> = mapOf(

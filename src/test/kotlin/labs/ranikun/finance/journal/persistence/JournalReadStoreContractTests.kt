@@ -141,7 +141,10 @@ abstract class JournalReadStoreContractTests {
 
         val walked = mutableListOf<UUID>()
         var cursor: JournalCursor? = null
+        var pages = 0
         while (true) {
+            // 반복 상한: 중복 커서로 무한히 도는 구현을 실패로 잡는다(5건을 2건씩 읽으면 4페이지 안에 끝난다).
+            check(++pages <= MAX_WALK_PAGES) { "pagination did not terminate" }
             val page = store.findList(a, cursor, 2)
             if (page.isEmpty()) break
             walked += page.map { it.journalId }
@@ -163,5 +166,31 @@ abstract class JournalReadStoreContractTests {
         val rows = store.findList(a, null, 2).map { it.journalId }
 
         assertThat(rows).containsExactly(id(75), id(76))
+    }
+
+    @Test
+    fun listOrdersAcrossNegativeAndFutureYears() {
+        // PostgreSQL이 저장하는 범위 안의 극단 연도(기원전, 0년, 9999년 말, 10000년 이후)도 시간 순서를 지킨다.
+        val bcYear = java.time.LocalDateTime.of(-1, 12, 31, 23, 59, 59, 999_999_000).toInstant(java.time.ZoneOffset.UTC)
+        val yearZero = java.time.LocalDateTime.of(0, 1, 1, 0, 0).toInstant(java.time.ZoneOffset.UTC)
+        val year9999 = java.time.LocalDateTime.of(9999, 12, 31, 23, 59, 59, 999_999_000).toInstant(java.time.ZoneOffset.UTC)
+        val year10000 = java.time.LocalDateTime.of(10000, 1, 1, 0, 0).toInstant(java.time.ZoneOffset.UTC)
+        val year10000June = java.time.LocalDateTime.of(10000, 6, 1, 0, 0).toInstant(java.time.ZoneOffset.UTC)
+        seedInvestment("contract-user-a", id(80), bcYear)
+        seedInvestment("contract-user-a", id(81), yearZero)
+        seedInvestment("contract-user-a", id(82), year9999)
+        seedInvestment("contract-user-a", id(83), year10000)
+        seedInvestment("contract-user-a", id(84), year10000June)
+
+        val rows = store.findList(a, null, 10)
+
+        assertThat(rows.map { it.journalId }).containsExactly(id(84), id(83), id(82), id(81), id(80))
+        assertThat(rows.first().occurredAtUtc).isEqualTo(year10000June)
+        assertThat(rows.last().occurredAtUtc).isEqualTo(bcYear)
+    }
+
+    companion object {
+        /** 공통 시험의 반복 상한. 정상 구현은 훨씬 적게 쓴다. */
+        private const val MAX_WALK_PAGES = 20
     }
 }

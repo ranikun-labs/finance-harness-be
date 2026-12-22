@@ -16,6 +16,7 @@ import software.amazon.awssdk.services.dynamodb.model.KeysAndAttributes
 import software.amazon.awssdk.services.dynamodb.model.QueryRequest
 import software.amazon.awssdk.services.dynamodb.model.QueryResponse
 import java.util.UUID
+import java.util.concurrent.atomic.AtomicInteger
 
 /**
  * Docker 없이 조회 어댑터의 페이지 채우기, 삭제 제외, UnprocessedKeys 재시도·소진, 원시 형식을 확인한다(클라이언트는 모의 객체).
@@ -101,12 +102,78 @@ class DynamoDbJournalReadStoreUnitTests {
         assertThat(row.timeZone).isEqualTo("Asia/Seoul")
     }
 
+    @Test
+    fun manyDeletedItemsDoNotMultiplyQueryAndBatchRoundTrips() {
+        val deleted = (0 until 300).map { UUID.fromString("0190e8f0-8a00-7000-8000-%012d".format(1000 + it)) }
+        val live = listOf(UUID.fromString("0190e8f0-8a00-7000-8000-000000009001"), UUID.fromString("0190e8f0-8a00-7000-8000-000000009002"))
+        val queries = fakeTable(deleted.map { Pair(it, "investment") } + live.map { Pair(it, "investment") }, deletedIds = deleted.toSet())
+
+        val rows = store.findList(owner, cursor = null, limitPlusOne = 2, type = null)
+
+        assertThat(rows.map { it.journalId }).containsExactly(live[0], live[1])
+        // 300건을 건너뛰어도 Query는 최소 크기 100으로 4회 안에 끝난다. 이전 구현은 limit=2라 150회였다.
+        assertThat(queries.queryCalls.get()).isLessThanOrEqualTo(4)
+        assertThat(queries.batchCalls.get()).isLessThanOrEqualTo(4)
+    }
+
+    @Test
+    fun manyOtherTypeItemsDoNotMultiplyQueryRoundTrips() {
+        val others = (0 until 300).map { UUID.fromString("0190e8f0-8a00-7000-8000-%012d".format(2000 + it)) }
+        val study = UUID.fromString("0190e8f0-8a00-7000-8000-000000009100")
+        val queries = fakeTable(others.map { Pair(it, "investment") } + Pair(study, "study"), deletedIds = emptySet())
+
+        val rows = store.findList(owner, cursor = null, limitPlusOne = 1, type = "study")
+
+        assertThat(rows.map { it.journalId }).containsExactly(study)
+        assertThat(queries.queryCalls.get()).isLessThanOrEqualTo(4)
+    }
+
+    /** 목록 항목을 역순 Query처럼 흉내 낸다. limit은 필터 전 개수이고 LastEvaluatedKey는 남은 항목이 있을 때만 준다. */
+    private class FakeCounters {
+        val queryCalls = AtomicInteger()
+        val batchCalls = AtomicInteger()
+    }
+
+    private fun fakeTable(entries: List<Pair<UUID, String>>, deletedIds: Set<UUID>): FakeCounters {
+        val counters = FakeCounters()
+        val list = entries.mapIndexed { index, (id, type) ->
+            mapOf(
+                "pk" to s("USER#read-user"),
+                "sk" to s("OCC#%05d#%s".format(100_000 - index, id)),
+                "journalId" to s(id.toString()),
+                "type" to s(type),
+            )
+        }
+        val bodies = entries.associate { (id, type) ->
+            id to body(id, deleted = id in deletedIds).toMutableMap().also { it["type"] = s(type) }
+        }
+        Mockito.`when`(client.query(any(QueryRequest::class.java))).thenAnswer { invocation ->
+            counters.queryCalls.incrementAndGet()
+            val request = invocation.getArgument<QueryRequest>(0)
+            val startSk = request.exclusiveStartKey()?.get("sk")?.s()
+            val from = if (startSk == null) 0 else list.indexOfFirst { it["sk"]!!.s() == startSk } + 1
+            val end = minOf(list.size, from + request.limit())
+            val raw = list.subList(from, end)
+            val typeFilter = request.expressionAttributeValues()[":type"]?.s()
+            val matched = raw.filter { typeFilter == null || it["type"]!!.s() == typeFilter }
+            val lastKey = if (end < list.size) raw.last().filterKeys { it == "pk" || it == "sk" } else emptyMap()
+            QueryResponse.builder().items(matched).lastEvaluatedKey(lastKey).build()
+        }
+        Mockito.`when`(client.batchGetItem(any(BatchGetItemRequest::class.java))).thenAnswer { invocation ->
+            counters.batchCalls.incrementAndGet()
+            val keys = invocation.getArgument<BatchGetItemRequest>(0).requestItems()[table]!!.keys()
+            val items = keys.map { key -> bodies.getValue(UUID.fromString(key["sk"]!!.s().removePrefix("JOURNAL#"))) }
+            BatchGetItemResponse.builder().responses(mapOf(table to items)).build()
+        }
+        return counters
+    }
+
     private fun queryResponse(ids: List<UUID>, lastKey: Map<String, AttributeValue>?): QueryResponse {
         val builder = QueryResponse.builder().items(
             ids.map { id ->
                 mapOf(
                     "pk" to s("USER#read-user"),
-                    "sk" to s("OCC#2026-08-12T05:30:00.000000Z#$id"),
+                    "sk" to s("OCC#10001786512600000000#$id"),
                     "journalId" to s(id.toString()),
                     "type" to s("investment"),
                 )
@@ -133,8 +200,8 @@ class DynamoDbJournalReadStoreUnitTests {
             "sk" to s("JOURNAL#$id"),
             "journalId" to s(id.toString()),
             "type" to s("investment"),
-            "occurredAt" to s("2026-08-12T05:30:00.000000Z"),
-            "occurredLocalAt" to s("2026-08-12T14:30:00.000000"),
+            "occurredAt" to s("10001786512600000000"),
+            "occurredLocalAt" to s("10001786545000000000"),
             "occurredTimeZone" to s("Asia/Seoul"),
             "createdAt" to s("2026-08-12T05:30:00.000000Z"),
             "updatedAt" to s("2026-08-12T05:30:00.000000Z"),
