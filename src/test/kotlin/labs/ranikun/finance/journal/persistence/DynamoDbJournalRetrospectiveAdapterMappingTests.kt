@@ -1,5 +1,6 @@
 package labs.ranikun.finance.journal.persistence
 
+import io.micrometer.core.instrument.simple.SimpleMeterRegistry
 import labs.ranikun.finance.identity.application.IdentityUserId
 import labs.ranikun.finance.journal.application.JournalRetrospective
 import labs.ranikun.finance.journal.application.JournalRetrospectiveAppendRequest
@@ -45,10 +46,12 @@ class DynamoDbJournalRetrospectiveAdapterMappingTests {
     private val content = RetrospectiveContent(3, "secret-content", "관찰", null, null)
     private val client: DynamoDbClient = Mockito.mock(DynamoDbClient::class.java)
     private val items = HashMap<String, Map<String, AttributeValue>>()
+    private val registry = SimpleMeterRegistry()
     private val adapter = DynamoDbJournalRetrospectiveAdapter(
         client,
         JournalIdempotencyDynamoDbProperties(tableName = TABLE, region = "us-east-1"),
         Clock.fixed(Instant.parse("2026-08-12T05:40:00.123456789Z"), ZoneOffset.UTC),
+        DynamoDbJournalMetrics(registry),
     )
 
     init {
@@ -178,7 +181,10 @@ class DynamoDbJournalRetrospectiveAdapterMappingTests {
         Mockito.`when`(client.batchGetItem(any(BatchGetItemRequest::class.java))).thenAnswer { call ->
             BatchGetItemResponse.builder().unprocessedKeys(call.getArgument<BatchGetItemRequest>(0).requestItems()).build()
         }
+        val unread = registry.get("ranikun.dynamodb.batch.exhausted").tag("operation", "retrospective_list").counter()
+        assertThat(unread.count()).isZero()
         assertThatThrownBy { adapter.list(owner, journalId, 10) }.isInstanceOf(TransientDataAccessResourceException::class.java)
+        assertThat(unread.count()).isEqualTo(1.0)
 
         Mockito.doReturn(BatchGetItemResponse.builder().build()).`when`(client).batchGetItem(any(BatchGetItemRequest::class.java))
         assertThatThrownBy { adapter.list(owner, journalId, 10) }.isInstanceOf(IllegalStateException::class.java)

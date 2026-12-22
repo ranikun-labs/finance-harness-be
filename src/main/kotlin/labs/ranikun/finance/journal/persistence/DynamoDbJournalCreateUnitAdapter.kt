@@ -180,6 +180,7 @@ class DynamoDbJournalCreateUnitAdapter(
                 if (findRecord(owner, idempotencyKey) != null) {
                     JournalIdempotencyNamespaceViolationException()
                 } else {
+                    metrics.conflictExhausted("create")
                     TransientDataAccessResourceException(MESSAGE_TRANSIENT_CONFLICT)
                 }
             }

@@ -1,5 +1,6 @@
 package labs.ranikun.finance.journal.persistence
 
+import io.micrometer.core.instrument.simple.SimpleMeterRegistry
 import labs.ranikun.finance.identity.application.IdentityUserId
 import labs.ranikun.finance.journal.application.JournalCreateCommand
 import labs.ranikun.finance.journal.application.JournalCreateUnitRequest
@@ -43,11 +44,13 @@ class DynamoDbJournalCreateUnitAdapterMappingTests {
     private val generator = object : JournalIdGenerator {
         override fun generate(): UUID = journalId
     }
+    private val registry = SimpleMeterRegistry()
     private val adapter = DynamoDbJournalCreateUnitAdapter(
         client,
         JournalIdempotencyDynamoDbProperties(tableName = tableName, region = "us-east-1"),
         generator,
         Clock.fixed(Instant.parse("2026-08-12T05:31:00Z"), ZoneOffset.UTC),
+        DynamoDbJournalMetrics(registry),
     )
 
     @Test
@@ -104,8 +107,11 @@ class DynamoDbJournalCreateUnitAdapterMappingTests {
             .thenReturn(GetItemResponse.builder().build())
         stubCancelled("None", "TransactionConflict")
 
+        val lost = registry.get("ranikun.dynamodb.conflict.exhausted").tag("operation", "create").counter()
+        assertThat(lost.count()).isZero()
         assertThatThrownBy { adapter.create(request("map-conflict", fingerprint)) }
             .isInstanceOf(TransientDataAccessResourceException::class.java)
+        assertThat(lost.count()).isEqualTo(1.0)
     }
 
     @Test

@@ -3,6 +3,8 @@ package labs.ranikun.finance.journal.persistence
 import ch.qos.logback.classic.Logger
 import ch.qos.logback.classic.spi.ILoggingEvent
 import ch.qos.logback.core.read.ListAppender
+import io.micrometer.core.instrument.Counter
+import io.micrometer.core.instrument.Meter
 import io.micrometer.core.instrument.simple.SimpleMeterRegistry
 import labs.ranikun.finance.identity.application.IdentityUserId
 import labs.ranikun.finance.journal.application.JournalIdGenerator
@@ -10,6 +12,7 @@ import labs.ranikun.finance.journal.application.JournalNotFoundException
 import org.assertj.core.api.Assertions.assertThat
 import org.assertj.core.api.Assertions.assertThatThrownBy
 import org.junit.jupiter.api.Test
+import org.mockito.Mockito
 import org.slf4j.LoggerFactory
 import org.springframework.dao.TransientDataAccessResourceException
 import software.amazon.awssdk.awscore.exception.AwsErrorDetails
@@ -28,6 +31,7 @@ import software.amazon.awssdk.services.dynamodb.model.PutItemRequest
 import software.amazon.awssdk.services.dynamodb.model.ResourceNotFoundException
 import software.amazon.awssdk.services.dynamodb.model.TransactionCanceledException
 import software.amazon.awssdk.services.dynamodb.model.TransactionConflictException
+import software.amazon.awssdk.services.dynamodb.model.TransactionInProgressException
 import java.net.SocketTimeoutException
 import java.time.Clock
 import java.time.Duration
@@ -41,6 +45,10 @@ class DynamoDbJournalMetricsTests {
     @Test
     fun failuresAreClassifiedAndNormalConflictsAreNotErrors() {
         val throttling = AwsErrorDetails.builder().errorCode("ThrottlingException").build()
+        val inProgressCode = AwsErrorDetails.builder().errorCode("TransactionInProgressException").build()
+        val inProgress = TransactionInProgressException.builder().awsErrorDetails(inProgressCode).build() as TransactionInProgressException
+        // SDK가 이 예외를 스로틀로 답하는 것이 순서를 정한 이유다.
+        assertThat(inProgress.isThrottlingException).isTrue()
         val expected: List<Pair<Throwable, String>> = listOf(
             ConditionalCheckFailedException.builder().build() to "condition_failed",
             cancelled("None", "ConditionalCheckFailed") to "condition_failed",
@@ -48,6 +56,7 @@ class DynamoDbJournalMetricsTests {
             TransactionConflictException.builder().build() to "conflict",
             cancelled("None", "ThrottlingError") to "throttled",
             DynamoDbException.builder().awsErrorDetails(throttling).build() to "throttled",
+            inProgress to "error",
             ApiCallTimeoutException.create(1) to "timeout",
             SdkClientException.create("socket", SocketTimeoutException()) to "timeout",
             cancelled("ValidationError") to "error",
@@ -108,6 +117,24 @@ class DynamoDbJournalMetricsTests {
             .hasMessage("Journal DynamoDB append kept conflicting with other writes.")
         assertThat(count("ranikun.dynamodb.conflict.retries", "append")).isEqualTo(DynamoDbConflictRetry.MAX_ATTEMPTS - 1.0)
         assertThat(count("ranikun.dynamodb.conflict.exhausted", "append")).isEqualTo(1.0)
+    }
+
+    /** 지표 저장소가 고장 나도 재시도 결과와 정해진 예외가 그대로여야 한다. */
+    @Test
+    fun brokenRegistryNeverChangesTheResult() {
+        val broken = DynamoDbJournalMetrics(
+            object : SimpleMeterRegistry() {
+                override fun newCounter(id: Meter.Id): Counter =
+                    Mockito.mock(Counter::class.java) { throw IllegalStateException("registry is broken") }
+            },
+        )
+
+        var rounds = 0
+        assertThat(DynamoDbConflictRetry.untilSettled("Journal", "edit", broken) { if (++rounds == 2) "done" else null }).isEqualTo("done")
+        assertThatThrownBy { DynamoDbConflictRetry.untilSettled<String>("Journal", "edit", broken) { null } }
+            .isInstanceOf(TransientDataAccessResourceException::class.java)
+        broken.batchExhausted(DynamoDbJournalMetrics.JOURNAL_LIST)
+        broken.idempotencyOrphanFound()
     }
 
     @Test

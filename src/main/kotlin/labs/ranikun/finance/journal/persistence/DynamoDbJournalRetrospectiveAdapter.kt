@@ -196,7 +196,8 @@ class DynamoDbJournalRetrospectiveAdapter(
             if (pending.isEmpty()) return found
             DynamoDbConflictRetry.pauseAfter(round)
         }
-        // 부분 결과를 정상처럼 돌려주지 않는다.
+        // 부분 결과를 정상처럼 돌려주지 않는다. 호출 자체는 성공이라 호출 지표에는 드러나지 않는다.
+        metrics.batchExhausted(DynamoDbJournalMetrics.RETROSPECTIVE_LIST)
         throw TransientDataAccessResourceException("$SUBJECT DynamoDB batch left unprocessed keys after retries.")
     }
 

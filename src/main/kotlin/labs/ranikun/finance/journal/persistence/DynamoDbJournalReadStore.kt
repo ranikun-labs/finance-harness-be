@@ -43,6 +43,7 @@ class DynamoDbJournalReadStore(
     private val client: DynamoDbClient,
     private val properties: JournalIdempotencyDynamoDbProperties,
     @Value("\${finance.journal.read-store.dynamodb.max-unprocessed-retries:3}") private val maxUnprocessedRetries: Int,
+    private val metrics: DynamoDbJournalMetrics = DynamoDbJournalMetrics.none(),
 ) : JournalReadStore {
 
     override fun findDetail(owner: IdentityUserId, journalId: UUID): JournalDetailRecord? {
@@ -190,7 +191,8 @@ class DynamoDbJournalReadStore(
                 if (unprocessed.isEmpty()) break
                 attempt++
                 if (attempt > maxUnprocessedRetries) {
-                    // 부분 결과를 정상처럼 돌려주지 않는다.
+                    // 부분 결과를 정상처럼 돌려주지 않는다. 호출 자체는 성공이라 호출 지표에는 드러나지 않는다.
+                    metrics.batchExhausted(DynamoDbJournalMetrics.JOURNAL_LIST)
                     throw TransientDataAccessResourceException("Journal read DynamoDB batch left unprocessed keys after retries.")
                 }
                 requestItems = unprocessed

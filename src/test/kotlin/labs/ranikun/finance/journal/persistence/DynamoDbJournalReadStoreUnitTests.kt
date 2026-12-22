@@ -1,5 +1,6 @@
 package labs.ranikun.finance.journal.persistence
 
+import io.micrometer.core.instrument.simple.SimpleMeterRegistry
 import labs.ranikun.finance.identity.application.IdentityUserId
 import labs.ranikun.finance.journal.application.JournalCursor
 import org.assertj.core.api.Assertions.assertThat
@@ -33,10 +34,12 @@ class DynamoDbJournalReadStoreUnitTests {
     private val idC = UUID.fromString("0190e8f0-8a00-7000-8000-0000000000e3")
 
     private val client: DynamoDbClient = Mockito.mock(DynamoDbClient::class.java)
+    private val registry = SimpleMeterRegistry()
     private val store = DynamoDbJournalReadStore(
         client,
         JournalIdempotencyDynamoDbProperties(tableName = table, region = "us-east-1"),
         maxUnprocessedRetries = 2,
+        metrics = DynamoDbJournalMetrics(registry),
     )
 
     @Test
@@ -70,6 +73,7 @@ class DynamoDbJournalReadStoreUnitTests {
 
         assertThatThrownBy { store.findList(owner, cursor = null, limitPlusOne = 1, type = null) }
             .isInstanceOf(TransientDataAccessResourceException::class.java)
+        assertThat(unreadLists()).isEqualTo(1.0)
         // 최초 1회 + 재시도 2회 = 3회
         Mockito.verify(client, Mockito.times(3)).batchGetItem(any(BatchGetItemRequest::class.java))
     }
@@ -85,7 +89,10 @@ class DynamoDbJournalReadStoreUnitTests {
         val rows = store.findList(owner, cursor = null, limitPlusOne = 1, type = null)
 
         assertThat(rows.map { it.journalId }).containsExactly(idA)
+        assertThat(unreadLists()).isZero()
     }
+
+    private fun unreadLists() = registry.get("ranikun.dynamodb.batch.exhausted").tag("operation", "journal_list").counter().count()
 
     @Test
     fun storedFormatIsParsedFromFixedWidthValues() {
