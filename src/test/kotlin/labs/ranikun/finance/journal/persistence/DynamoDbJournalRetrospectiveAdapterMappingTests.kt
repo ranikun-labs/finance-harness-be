@@ -107,7 +107,7 @@ class DynamoDbJournalRetrospectiveAdapterMappingTests {
 
         assertThatThrownBy { append() }.isInstanceOf(TransientDataAccessResourceException::class.java)
 
-        assertThat(sentTransactions()).hasSize(DynamoDbJournalRetrospectiveAdapter.MAX_ATTEMPTS)
+        assertThat(sentTransactions()).hasSize(DynamoDbConflictRetry.MAX_ATTEMPTS)
     }
 
     @Test

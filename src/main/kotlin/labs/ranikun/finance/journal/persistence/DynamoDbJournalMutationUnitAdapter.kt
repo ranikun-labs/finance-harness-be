@@ -133,9 +133,9 @@ class DynamoDbJournalMutationUnitAdapter(
 
     /** [attempt]가 null이면 다른 쓰기에 졌다는 뜻이다. 다시 읽어 판정하고, 계속 지면 일시 실패로 끝낸다. */
     private fun <T : Any> untilSettled(operationName: String, attempt: () -> T?): T {
-        for (round in 1..MAX_ATTEMPTS) {
+        for (round in 1..DynamoDbConflictRetry.MAX_ATTEMPTS) {
             attempt()?.let { return it }
-            if (round < MAX_ATTEMPTS) Thread.sleep(RETRY_BACKOFF_MILLIS * round)
+            DynamoDbConflictRetry.pauseAfter(round)
         }
         throw TransientDataAccessResourceException("$SUBJECT DynamoDB $operationName kept conflicting with other writes.")
     }
@@ -256,9 +256,6 @@ class DynamoDbJournalMutationUnitAdapter(
         s(DynamoDbJournalIdempotencyRepositoryAdapter.CREATED_AT_FORMAT.format(value))
 
     companion object {
-        /** 처음 시도를 포함한 횟수. 같은 저널을 동시에 바꾸는 요청은 적으므로 짧게 끝낸다. */
-        internal const val MAX_ATTEMPTS = 5
-        private const val RETRY_BACKOFF_MILLIS = 20L
         private const val BODY_INDEX = 0
         private const val SUBJECT = "Journal mutation"
 

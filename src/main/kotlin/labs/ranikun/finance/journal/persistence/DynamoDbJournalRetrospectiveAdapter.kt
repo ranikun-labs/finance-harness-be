@@ -30,7 +30,6 @@ import java.time.Clock
 import java.time.Instant
 import java.time.temporal.ChronoUnit
 import java.util.UUID
-import java.util.concurrent.ThreadLocalRandom
 
 const val JOURNAL_RETROSPECTIVE_DYNAMODB_PREFIX = "finance.journal.retrospective.dynamodb"
 const val JOURNAL_RETROSPECTIVE_DYNAMODB_ENABLED = "enabled"
@@ -71,10 +70,9 @@ class DynamoDbJournalRetrospectiveAdapter(
 ) : JournalRetrospectivePort {
 
     override fun append(request: JournalRetrospectiveAppendRequest): JournalRetrospectiveAppendResult {
-        for (round in 1..MAX_ATTEMPTS) {
+        for (round in 1..DynamoDbConflictRetry.MAX_ATTEMPTS) {
             tryAppend(request)?.let { return it }
-            // 같은 저널에 몰린 요청이 같은 박자로 다시 부딪히지 않게 무작위 시간을 더한다.
-            if (round < MAX_ATTEMPTS) Thread.sleep(RETRY_BACKOFF_MILLIS * round + ThreadLocalRandom.current().nextLong(RETRY_BACKOFF_MILLIS * round))
+            DynamoDbConflictRetry.pauseAfter(round)
         }
         throw TransientDataAccessResourceException("$SUBJECT DynamoDB append kept conflicting with other writes.")
     }
@@ -197,12 +195,12 @@ class DynamoDbJournalRetrospectiveAdapter(
             properties.tableName to
                 KeysAndAttributes.builder().keys(ids.map { bodyKey(owner, journalId, it) }).consistentRead(true).build(),
         )
-        for (round in 1..MAX_ATTEMPTS) {
+        for (round in 1..DynamoDbConflictRetry.MAX_ATTEMPTS) {
             val response = reading("batch-read") { client.batchGetItem(BatchGetItemRequest.builder().requestItems(pending).build()) }
             response.responses()[properties.tableName].orEmpty().mapTo(found, ::toRetrospective)
             pending = response.unprocessedKeys().orEmpty().filterValues { it.keys().isNotEmpty() }
             if (pending.isEmpty()) return found
-            if (round < MAX_ATTEMPTS) Thread.sleep(RETRY_BACKOFF_MILLIS * round)
+            DynamoDbConflictRetry.pauseAfter(round)
         }
         // 부분 결과를 정상처럼 돌려주지 않는다.
         throw TransientDataAccessResourceException("$SUBJECT DynamoDB batch left unprocessed keys after retries.")
@@ -256,10 +254,7 @@ class DynamoDbJournalRetrospectiveAdapter(
         item[name]?.n()?.toLong() ?: throw IllegalStateException("Journal retrospective item is missing $name.")
 
     companion object {
-        /** 처음 시도를 포함한 횟수. 마지막까지 지면 아무것도 쓰지 않고 일시 실패로 끝난다. */
-        internal const val MAX_ATTEMPTS = 8
         internal const val APPEND_OPERATION = "journal.retrospective.append.v1"
-        private const val RETRY_BACKOFF_MILLIS = 20L
         private const val BATCH_LIMIT = 100
         private const val JOURNAL_INDEX = 0
         private const val RECORD_INDEX = 1
