@@ -81,7 +81,10 @@ class JournalIdempotencyConstraintSafetyIntegrationTests {
      * 이 제약은 같은 키 중복(namespace)이 아니므로 패자 복구가 호출되면 안 된다. 응답 500만으로는 구분되지 않아 복구 호출도 본다.
      */
     @Test
-    fun unrelatedJournalPrimaryKeyViolationFailsClosedWithoutRecoveryOrIdempotencyRecord() {
+    fun recordJournalIdUniqueViolationFailsClosedWithoutRecovery() {
+        // 요청 전 상호작용을 비워, 이 요청 안에서 find가 호출됐는지만 본다(스파이 초기화 호출과 구분).
+        Mockito.clearInvocations(journalIdempotencyRecovery)
+
         mockMvc.perform(
             post("/finance/journals")
                 .contentType(MediaType.APPLICATION_JSON)
@@ -103,7 +106,9 @@ class JournalIdempotencyConstraintSafetyIntegrationTests {
             .andExpect(jsonPath("$.code").value("internal_error"))
             .andExpect(jsonPath("$.journalId").doesNotExist())
 
-        Mockito.verify(journalIdempotencyRecovery, Mockito.never()).find(Mockito.any(), Mockito.anyString(), Mockito.anyString())
+        // value class(IdentityUserId)를 쓰는 매처는 NPE가 나므로 호출 기록을 직접 검사한다.
+        val findCalls = Mockito.mockingDetails(journalIdempotencyRecovery).invocations.filter { it.method.name == "find" }
+        assertThat(findCalls).isEmpty()
         assertThat(jdbcTemplate.queryForObject("SELECT count(*) FROM journals", Int::class.java)).isEqualTo(1)
         assertThat(jdbcTemplate.queryForObject("SELECT count(*) FROM journal_idempotency_records", Int::class.java))
             .isEqualTo(1)

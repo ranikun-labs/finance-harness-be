@@ -47,6 +47,10 @@ class DynamoDbJournalCreateUnitPortContractTests : JournalCreateUnitPortContract
         )
     }
 
+    /** 기록 조건 실패는 실제 취소 사유로 판정되어 namespace 유일 위반 예외가 된다(서비스가 복구 경로를 탄다). */
+    override val recordFailureType: Class<out Throwable>
+        get() = JournalIdempotencyNamespaceViolationException::class.java
+
     override fun failNextRecordWrite(owner: IdentityUserId, idempotencyKey: String) {
         // 같은 키의 기록을 미리 넣는다. 그런데 사전 조회만 빈 결과로 주입해, 쓰기 단계에서 DynamoDB Local이
         // 기록 조건 실패로 트랜잭션을 실제로 취소하게 만든다. 본문은 쓰이지 않아야 한다.
