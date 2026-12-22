@@ -146,7 +146,9 @@ class DynamoDbJournalRetrospectiveAdapterMappingTests {
     fun recordWithoutItsBodyFailsInsteadOfAppendingAgain() {
         items["IDEM#journal.retrospective.append.v1#$journalId#key%23%25"] = mapOf("retrospectiveId" to s(retrospectiveId.toString()))
 
+        assertThat(orphans("append")).isZero()
         assertThatThrownBy { append() }.isInstanceOf(IllegalStateException::class.java).hasMessageNotContaining("secret-content")
+        assertThat(orphans("append")).isEqualTo(1.0)
 
         Mockito.verify(client, Mockito.never()).transactWriteItems(any(TransactWriteItemsRequest::class.java))
     }
@@ -187,8 +189,14 @@ class DynamoDbJournalRetrospectiveAdapterMappingTests {
         assertThat(unread.count()).isEqualTo(1.0)
 
         Mockito.doReturn(BatchGetItemResponse.builder().build()).`when`(client).batchGetItem(any(BatchGetItemRequest::class.java))
+        assertThat(orphans("retrospective_list")).isZero()
         assertThatThrownBy { adapter.list(owner, journalId, 10) }.isInstanceOf(IllegalStateException::class.java)
+        assertThat(orphans("retrospective_list")).isEqualTo(1.0)
+        assertThat(orphans("append")).isZero()
     }
+
+    private fun orphans(operation: String) =
+        registry.get("ranikun.journal.idempotency.orphans").tag("operation", operation).counter().count()
 
     private fun append() = adapter.append(JournalRetrospectiveAppendRequest(owner, journalId, retrospectiveId, "key#%", content))
 

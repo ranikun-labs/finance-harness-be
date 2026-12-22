@@ -28,7 +28,7 @@ import java.util.concurrent.TimeUnit
  * - `ranikun.dynamodb.request.retries`: SDK가 같은 호출을 다시 보낸 횟수. 나중에 성공한 호출의 재전송도 센다.
  * - `ranikun.dynamodb.conflict.retries`·`.exhausted`: 앱이 다른 쓰기에 져서 다시 판정한 횟수와, 끝까지 져서 포기한 건수.
  * - `ranikun.dynamodb.batch.exhausted`: 호출은 성공했지만 못 읽은 키가 끝까지 남아 목록 요청이 실패한 건수.
- * - `ranikun.journal.idempotency.orphans`: 생성 멱등 기록이 가리킨 본문이 없는 건수.
+ * - `ranikun.journal.idempotency.orphans`: 생성·회고의 멱등 기록이나 회고 목록 항목이 가리킨 본문이 없는 건수.
  *
  * 태그는 유한한 값만 쓴다. 사용자·저널 ID, 키, 테이블 이름, 예외 메시지는 태그에도 로그에도 남기지 않는다.
  */
@@ -37,11 +37,8 @@ class DynamoDbJournalMetrics(private val registry: MeterRegistry) : ExecutionInt
     private val timers = ConcurrentHashMap<Pair<String, String>, Timer>()
 
     // 드물게 오르는 값은 0부터 내보낸다. 처음 나타난 값은 Prometheus increase()가 증가로 보지 않아 첫 건을 놓친다.
-    private val orphans = Counter.builder("ranikun.journal.idempotency.orphans")
-        .description("Create idempotency records whose journal body is missing")
-        .register(registry)
-
     init {
+        listOf("create", "append", RETROSPECTIVE_LIST).forEach { orphans(it) }
         listOf("create", "edit", "transition", "append").forEach { exhausted("conflict", it) }
         listOf(JOURNAL_LIST, RETROSPECTIVE_LIST).forEach { exhausted("batch", it) }
     }
@@ -53,7 +50,12 @@ class DynamoDbJournalMetrics(private val registry: MeterRegistry) : ExecutionInt
 
     internal fun batchExhausted(operation: String) = safely { exhausted("batch", operation).increment() }
 
-    internal fun idempotencyOrphanFound() = safely { orphans.increment() }
+    internal fun orphanFound(operation: String) = safely { orphans(operation).increment() }
+
+    private fun orphans(operation: String): Counter = Counter.builder("ranikun.journal.idempotency.orphans")
+        .description("Stored references whose body item is missing")
+        .tag("operation", operation)
+        .register(registry)
 
     private fun exhausted(kind: String, operation: String): Counter =
         registry.counter("ranikun.dynamodb.$kind.exhausted", "operation", operation)

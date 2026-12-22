@@ -134,7 +134,7 @@ class DynamoDbJournalMetricsTests {
         assertThatThrownBy { DynamoDbConflictRetry.untilSettled<String>("Journal", "edit", broken) { null } }
             .isInstanceOf(TransientDataAccessResourceException::class.java)
         broken.batchExhausted(DynamoDbJournalMetrics.JOURNAL_LIST)
-        broken.idempotencyOrphanFound()
+        broken.orphanFound("create")
     }
 
     @Test
@@ -162,7 +162,7 @@ class DynamoDbJournalMetricsTests {
         assertThat(event.level.toString()).isEqualTo("ERROR")
         assertThat(event.formattedMessage).isEqualTo("journal_idempotency_orphan")
         assertThat(event.throwableProxy).isNull()
-        assertThat(registry.get("ranikun.journal.idempotency.orphans").counter().count()).isEqualTo(1.0)
+        assertThat(count("ranikun.journal.idempotency.orphans", "create")).isEqualTo(1.0)
     }
 
     private fun calls(operation: String, outcome: String): Long =

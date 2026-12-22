@@ -57,8 +57,7 @@ const val JOURNAL_CREATE_UNIT_DYNAMODB_ENABLED = "enabled"
  * 응답 유실 재시도: 쓰기 전 같은 키를 ConsistentRead로 먼저 조회하므로, 앞선 시도가 커밋됐으면 Replayed가 된다.
  * 트랜잭션 안에서 새 journalId를 만들기 때문에 자기 쓰기 판정은 별도로 두지 않는다.
  *
- * 민감 필드: reasoning·keyContent·openQuestions는 평문으로 저장한다. PostgreSQL 기존 저장 수준과 같고,
- * 암호화는 이번 범위 밖이다(RPL-424 별도 설계).
+ * 민감 필드 암호화 조건은 RPL-424에서 정한다.
  *
  * 이 어댑터는 명시 플래그가 켜졌을 때만 등록되며 기본값은 꺼짐이다. 저널 DynamoDB 스위치는 모두 함께만 켤 수 있다
  * ([JournalDynamoDbSwitchGuard]). 동시 패자 복구([labs.ranikun.finance.journal.application.JournalIdempotencyRecovery])는
@@ -153,7 +152,7 @@ class DynamoDbJournalCreateUnitAdapter(
             // 없는 저널이거나 남의 저널이다. 세 항목은 한 트랜잭션으로만 쓰이므로 재생 경로에서는 정상적으로 일어나지 않는다.
             // 응답은 404 그대로 두고 자료 불일치를 고정 코드로만 드러낸다. 식별자는 남기지 않는다.
             LOGGER.error("journal_idempotency_orphan")
-            metrics.idempotencyOrphanFound()
+            metrics.orphanFound("create")
             throw JournalNotFoundException()
         }
         if (item.containsKey(ATTR_DELETED_AT)) {
