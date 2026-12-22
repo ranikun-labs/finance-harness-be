@@ -80,6 +80,22 @@ class JournalIdempotencyStoreSelectionTests {
     }
 
     @Test
+    fun dynamoDbFlagFailsWhenTestProfileIsMixedWithProd() {
+        runner.withPropertyValues(*dynamoProperties, "spring.profiles.active=test,prod").run { context ->
+            assertThat(context).hasFailed()
+            assertThat(context.startupFailure).hasStackTraceContaining("local 또는 test 프로필에서만")
+        }
+    }
+
+    @Test
+    fun dynamoDbFlagFailsWhenLocalProfileIsMixedWithDev() {
+        runner.withPropertyValues(*dynamoProperties, "spring.profiles.active=local,dev").run { context ->
+            assertThat(context).hasFailed()
+            assertThat(context.startupFailure).hasStackTraceContaining("local 또는 test 프로필에서만")
+        }
+    }
+
+    @Test
     fun dynamoDbFlagFailsWhenTableOrRegionMissing() {
         runner.withPropertyValues(
             "finance.journal.idempotency.store=dynamodb",
