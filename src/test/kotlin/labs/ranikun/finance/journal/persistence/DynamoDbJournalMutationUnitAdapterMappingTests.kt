@@ -127,7 +127,7 @@ class DynamoDbJournalMutationUnitAdapterMappingTests {
 
         assertThatThrownBy { transition(0, JournalLifecycleTarget.DELETED) }.isInstanceOf(TransientDataAccessResourceException::class.java)
 
-        assertThat(sentTransactions()).hasSize(DynamoDbJournalMutationUnitAdapter.MAX_ATTEMPTS)
+        assertThat(sentTransactions()).hasSize(DynamoDbConflictRetry.MAX_ATTEMPTS)
     }
 
     @Test
