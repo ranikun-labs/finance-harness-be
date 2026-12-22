@@ -63,6 +63,9 @@ object DynamoDbLocalFixture {
         return tableName
     }
 
+    /** 생성 단위 시험이 같은 클라이언트로 본문·기록을 쓰고 읽을 때 쓴다. */
+    fun clientForTest(): DynamoDbClient = client
+
     /** 이미 만든 테이블을 가리키는 어댑터. */
     fun repositoryFor(tableName: String): DynamoDbJournalIdempotencyRepositoryAdapter =
         DynamoDbJournalIdempotencyRepositoryAdapter(

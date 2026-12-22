@@ -189,6 +189,47 @@ class JournalIdempotencyStoreSelectionTests {
         }
     }
 
+    /** 생성 단위 DynamoDB 어댑터를 명시 플래그 뒤에서만 등록하는지 확인하는 runner. */
+    private val dynamoCreateUnitRunner = runner
+        .withUserConfiguration(DynamoDbJournalCreateUnitAdapter::class.java)
+        .withBean(JournalIdGenerator::class.java, { Mockito.mock(JournalIdGenerator::class.java) })
+        .withBean(Clock::class.java, { Clock.systemUTC() })
+
+    @Test
+    fun createUnitDynamoDbAdapterStaysUnregisteredWithoutExplicitFlag() {
+        // store=dynamodb만으로는 포트가 생기지 않는다. 명시 플래그가 꺼져 있으면 생성 서비스 기동이 실패해야 한다.
+        dynamoCreateUnitRunner.withPropertyValues(*dynamoProperties, "spring.profiles.active=test").run { context ->
+            assertThat(context).hasNotFailed()
+            assertThat(context).doesNotHaveBean(DynamoDbJournalCreateUnitAdapter::class.java)
+            assertThat(context).doesNotHaveBean(JournalCreateUnitPort::class.java)
+        }
+    }
+
+    @Test
+    fun createUnitDynamoDbAdapterRegistersOnlyUnderExplicitFlagWithDynamoDbStore() {
+        dynamoCreateUnitRunner.withPropertyValues(
+            *dynamoProperties,
+            "spring.profiles.active=test",
+            "finance.journal.create-unit.dynamodb.enabled=true",
+        ).run { context ->
+            assertThat(context).hasNotFailed()
+            assertThat(context).hasSingleBean(JournalCreateUnitPort::class.java)
+            assertThat(context.getBean(JournalCreateUnitPort::class.java))
+                .isInstanceOf(DynamoDbJournalCreateUnitAdapter::class.java)
+            assertThat(context).doesNotHaveBean(JpaJournalCreateUnitAdapter::class.java)
+        }
+    }
+
+    @Test
+    fun createUnitDynamoDbFlagWithJpaStoreFailsFastBecauseNoDynamoDbClient() {
+        dynamoCreateUnitRunner.withPropertyValues(
+            "finance.journal.create-unit.dynamodb.enabled=true",
+            "finance.journal.idempotency.store=jpa",
+        ).run { context ->
+            assertThat(context).hasFailed()
+        }
+    }
+
     @Test
     fun dynamoDbFlagFailsWhenTableOrRegionMissing() {
         runner.withPropertyValues(
