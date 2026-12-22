@@ -8,8 +8,10 @@ import org.springframework.boot.test.context.SpringBootTest
 import org.springframework.context.annotation.Import
 import org.springframework.jdbc.core.JdbcTemplate
 import org.springframework.test.context.ActiveProfiles
-import java.sql.Timestamp
 import java.time.Instant
+import java.time.LocalDateTime
+import java.time.ZoneId
+import java.time.ZoneOffset
 import java.util.UUID
 
 @SpringBootTest
@@ -33,6 +35,10 @@ class JdbcJournalReadStoreTests : JournalReadStoreContractTests() {
         jdbcTemplate.update("DELETE FROM journals")
     }
 
+    /**
+     * java.sql.Timestamp는 율리우스력 전환을 거쳐 옛 날짜(기원전·1582년 이전)가 며칠 밀린다.
+     * 그래서 java.time 값을 그대로 넘긴다. timestamptz는 UTC 오프셋 값, 현지 시각은 zone 없는 LocalDateTime이다.
+     */
     private fun insertJournal(owner: String, id: UUID, type: String, occurredAt: Instant) {
         jdbcTemplate.update(
             """
@@ -40,8 +46,9 @@ class JdbcJournalReadStoreTests : JournalReadStoreContractTests() {
                                   occurred_time_zone, created_at, updated_at)
             VALUES (?, ?, ?, ?, ?, 'Asia/Seoul', now(), now())
             """.trimIndent(),
-            id, owner, type, Timestamp.from(occurredAt),
-            Timestamp.valueOf(java.time.LocalDateTime.ofInstant(occurredAt, java.time.ZoneId.of("Asia/Seoul"))),
+            id, owner, type,
+            occurredAt.atOffset(ZoneOffset.UTC),
+            LocalDateTime.ofInstant(occurredAt, ZoneId.of("Asia/Seoul")),
         )
     }
 

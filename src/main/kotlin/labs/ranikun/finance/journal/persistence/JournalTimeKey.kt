@@ -3,6 +3,7 @@ package labs.ranikun.finance.journal.persistence
 import java.time.Instant
 import java.time.LocalDateTime
 import java.time.ZoneOffset
+import java.util.Locale
 
 /**
  * DynamoDB에 저장하는 시각의 고정폭 숫자 표현. 문자열 순서가 시간 순서와 같다.
@@ -14,7 +15,10 @@ import java.time.ZoneOffset
  */
 internal object JournalTimeKey {
 
-    /** epoch 초에 더해 음수를 없앤다. PostgreSQL 범위의 최솟값(약 -1.5e11초)보다 크고 최댓값(약 9.3e12초)보다 작은 14자리 안에 든다. */
+    /**
+     * epoch 초에 더해 음수를 없앤다. PostgreSQL 범위 최솟값(기원전 4713년, 약 -2.1e11초)과 최댓값(서기 294276년, 약 9.3e12초)을
+     * 모두 담는다. 저장 가능한 epoch 초 범위는 [-1e13, 9e13)이다.
+     */
     private const val SECOND_OFFSET = 10_000_000_000_000L
 
     fun ofInstant(instant: Instant): String = encode(instant.epochSecond, instant.nano / 1_000)
@@ -34,7 +38,8 @@ internal object JournalTimeKey {
     private fun encode(epochSecond: Long, micros: Int): String {
         val shifted = epochSecond + SECOND_OFFSET
         require(shifted in 0 until 100_000_000_000_000L) { "Journal time is outside the storable range." }
-        return String.format("%014d%06d", shifted, micros)
+        // Locale.ROOT: 기본 Locale이 아라비아 숫자 체계(ar-EG 등)면 %d가 비ASCII 숫자를 찍어 정렬 키가 깨진다.
+        return String.format(Locale.ROOT, "%014d%06d", shifted, micros)
     }
 
     private fun decode(key: String): Pair<Long, Long> {
