@@ -29,8 +29,8 @@ class JpaJournalStore(
             is JournalCreateCommand.Study -> JournalType.STUDY
         }
         val time = command.occurredAt
-        // 식별자가 할당된 엔티티는 save가 merge가 되어 같은 id 행을 조용히 덮어쓴다. 서버 생성 UUID라 드물지만,
-        // 충돌은 예외로 실패해 같은 트랜잭션의 멱등성 기록이 남지 않게 한다(생성 단위 계약: 둘 다 없음).
+        // 방어 심화: 식별자가 할당된 엔티티는 save가 merge가 되어 같은 id 행을 덮어쓸 수 있다.
+        // 서버 생성 UUID라 실제로는 드물지만, 기록 없는 저널에 대해 충돌을 예외로 실패시켜 둘 다 없음을 지킨다.
         check(!journalRepository.existsById(journalId)) { "Journal id collided; nothing was written." }
 
         journalRepository.saveAndFlush(

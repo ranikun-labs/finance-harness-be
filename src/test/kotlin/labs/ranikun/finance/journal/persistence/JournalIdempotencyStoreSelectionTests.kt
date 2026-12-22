@@ -96,7 +96,7 @@ class JournalIdempotencyStoreSelectionTests {
             assertThat(context.startupFailure).hasStackTraceContaining(
                 "finance.journal.idempotency.store=dynamodb 는 local 또는 test 프로필에서만 켤 수 있다",
             )
-            assertThat(context.startupFailure).hasStackTraceContaining("단일 TransactWriteItems")
+            assertThat(context.startupFailure).hasStackTraceContaining("남은 전환 조건")
         }
     }
 

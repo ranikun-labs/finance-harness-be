@@ -6,6 +6,11 @@ import labs.ranikun.finance.journal.application.JournalIdGenerator
 import labs.ranikun.finance.journal.domain.JournalIdempotencyRepository
 import software.amazon.awssdk.services.dynamodb.model.AttributeValue
 import software.amazon.awssdk.services.dynamodb.model.UpdateItemRequest
+import org.mockito.ArgumentMatchers
+import org.mockito.Mockito
+import software.amazon.awssdk.core.exception.SdkClientException
+import software.amazon.awssdk.services.dynamodb.DynamoDbClient
+import software.amazon.awssdk.services.dynamodb.model.TransactWriteItemsRequest
 import java.time.Clock
 import java.util.UUID
 
@@ -24,18 +29,27 @@ class DynamoDbJournalCreateUnitPortContractTests : JournalCreateUnitPortContract
     override val port: JournalCreateUnitPort
         get() = adapter
     private lateinit var adapter: DynamoDbJournalCreateUnitAdapter
+    private lateinit var clientSpy: DynamoDbClient
 
     override val idempotency: JournalIdempotencyRepository
         get() = DynamoDbLocalFixture.repositoryFor(tableName)
 
     override fun prepareStore() {
         tableName = DynamoDbLocalFixture.newTableName()
+        clientSpy = Mockito.spy(DynamoDbLocalFixture.clientForTest())
         adapter = DynamoDbJournalCreateUnitAdapter(
-            client = DynamoDbLocalFixture.clientForTest(),
+            client = clientSpy,
             properties = JournalIdempotencyDynamoDbProperties(tableName = tableName, region = "us-east-1"),
             journalIdGenerator = ids,
             clock = Clock.systemUTC(),
         )
+    }
+
+    override fun failNextRecordWrite() {
+        // 트랜잭션 요청 전에 한 번 실패시킨다. 본문·기록 어느 쪽도 쓰이지 않아야 한다(클라이언트 수준 재현).
+        Mockito.doThrow(SdkClientException.create("injected record-side failure"))
+            .doCallRealMethod()
+            .`when`(clientSpy).transactWriteItems(ArgumentMatchers.any(TransactWriteItemsRequest::class.java))
     }
 
     override fun setJournalIdSource(next: () -> UUID) {

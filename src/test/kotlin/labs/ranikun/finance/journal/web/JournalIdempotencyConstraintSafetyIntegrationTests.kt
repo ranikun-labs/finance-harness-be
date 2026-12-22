@@ -1,7 +1,10 @@
 package labs.ranikun.finance.journal.web
 
 import labs.ranikun.finance.TestcontainersConfiguration
+import labs.ranikun.finance.identity.application.IdentityUserId
+import labs.ranikun.finance.journal.application.JournalCreateCommand
 import labs.ranikun.finance.journal.application.JournalIdGenerator
+import labs.ranikun.finance.journal.application.JournalStore
 import org.assertj.core.api.Assertions.assertThat
 import org.junit.jupiter.api.BeforeEach
 import org.junit.jupiter.api.Test
@@ -25,7 +28,7 @@ import java.util.UUID
 
 @AutoConfigureMockMvc
 @SpringBootTest
-@Import(TestcontainersConfiguration::class, FixedJournalIdTestConfiguration::class)
+@Import(TestcontainersConfiguration::class, FixedJournalIdTestConfiguration::class, RawJournalInsertTestConfiguration::class)
 @ActiveProfiles("test")
 class JournalIdempotencyConstraintSafetyIntegrationTests {
 
@@ -67,6 +70,10 @@ class JournalIdempotencyConstraintSafetyIntegrationTests {
         )
     }
 
+    /**
+     * 가드(`JournalPersistence`의 존재 확인)를 우회해 `journals` 기본키 위반을 실제로 만든다.
+     * 그래서 이 시험은 저장소가 던진 DataIntegrityViolationException이 패자 복구로 오인되지 않는지를 본다.
+     */
     @Test
     fun unrelatedJournalPrimaryKeyViolationFailsClosedWithoutRecoveryOrIdempotencyRecord() {
         mockMvc.perform(
@@ -97,6 +104,24 @@ class JournalIdempotencyConstraintSafetyIntegrationTests {
 
     companion object {
         val FIXED_JOURNAL_ID: UUID = UUID.fromString("0190e8f0-8a00-7000-8000-000000000010")
+    }
+}
+
+@TestConfiguration(proxyBeanMethods = false)
+class RawJournalInsertTestConfiguration {
+
+    @Bean
+    @Primary
+    fun rawJournalInsertStore(jdbcTemplate: JdbcTemplate): JournalStore = object : JournalStore {
+        override fun save(journalId: UUID, owner: IdentityUserId, command: JournalCreateCommand) {
+            // 가드 없이 바로 INSERT한다. 같은 id 행이 있으면 기본키 위반(DataIntegrityViolationException)이 난다.
+            jdbcTemplate.update(
+                "INSERT INTO journals (id, identity_user_id, type, occurred_at, occurred_local_at, " +
+                    "occurred_time_zone, created_at, updated_at) VALUES (?, ?, 'investment', now(), localtimestamp, 'Asia/Seoul', now(), now())",
+                journalId,
+                owner.value,
+            )
+        }
     }
 }
 
