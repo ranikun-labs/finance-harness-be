@@ -53,6 +53,20 @@ class DynamoDbJournalIdempotencyRepositoryAdapterTests : JournalIdempotencyRepos
     }
 
     @Test
+    fun sameWriteRepeatedWithSameJournalAndFingerprintIsNotAnError() {
+        val owner = IdentityUserId("contract-user-self")
+        val journalId = UUID.fromString("0190e8f0-8a00-7000-8000-0000000000e1")
+        val fingerprint = "v1:sha256:${"9".repeat(64)}"
+        val createdAt = Instant.parse("2026-08-12T05:30:00Z")
+
+        repository.save(owner, "journal.create.v1", "contract-self", fingerprint, journalId, createdAt)
+        // 응답 유실 재시도: 같은 저널·같은 지문의 두 번째 쓰기는 자기 쓰기로 보고 예외 없이 끝나야 한다.
+        repository.save(owner, "journal.create.v1", "contract-self", fingerprint, journalId, createdAt)
+
+        assertThat(repository.find(owner, "journal.create.v1", "contract-self")!!.journalId).isEqualTo(journalId)
+    }
+
+    @Test
     fun findDoesNotRejectUnknownOperationNames() {
         assertThat(repository.find(IdentityUserId("contract-user-x"), "any.unknown.v9", "k#with#hash%pct")).isNull()
     }

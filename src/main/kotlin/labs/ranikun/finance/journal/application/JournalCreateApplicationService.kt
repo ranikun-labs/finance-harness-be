@@ -14,7 +14,7 @@ class IdempotencyWinnerNotFoundException(cause: Throwable) : IllegalStateExcepti
 class JournalCreateApplicationService(
     private val currentUserPort: CurrentUserPort,
     private val journalCreateFingerprint: JournalCreateFingerprint,
-    private val journalCreateTransactionalAttempt: JournalCreateTransactionalAttempt,
+    private val journalCreateUnitPort: JournalCreateUnitPort,
     private val journalIdempotencyRecovery: JournalIdempotencyRecovery,
     private val constraintViolationDetector: JournalIdempotencyConstraintViolationDetector,
 ) {
@@ -24,12 +24,19 @@ class JournalCreateApplicationService(
         val requestFingerprint = journalCreateFingerprint.calculate(command)
 
         return try {
-            journalCreateTransactionalAttempt.execute(
-                owner = owner,
-                idempotencyKey = idempotencyKey,
-                requestFingerprint = requestFingerprint,
-                command = command,
+            val result = journalCreateUnitPort.create(
+                JournalCreateUnitRequest(
+                    owner = owner,
+                    idempotencyKey = idempotencyKey,
+                    requestFingerprint = requestFingerprint,
+                    command = command,
+                ),
             )
+            when (result) {
+                is JournalCreateUnitResult.Created -> result.journalId
+                is JournalCreateUnitResult.Replayed -> result.journalId
+                JournalCreateUnitResult.Conflict -> throw IdempotencyKeyReusedException()
+            }
         } catch (exception: DataIntegrityViolationException) {
             if (!constraintViolationDetector.isNamespaceUniqueViolation(exception)) {
                 throw exception

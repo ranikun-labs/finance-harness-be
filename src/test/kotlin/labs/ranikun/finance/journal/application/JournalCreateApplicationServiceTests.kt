@@ -3,6 +3,7 @@ package labs.ranikun.finance.journal.application
 import labs.ranikun.finance.journal.domain.JournalIdempotencyRecord
 import labs.ranikun.finance.journal.domain.JournalIdempotencyRepository
 import labs.ranikun.finance.identity.application.CurrentUserPort
+import labs.ranikun.finance.journal.persistence.JpaJournalCreateUnitAdapter
 import labs.ranikun.finance.identity.application.IdentityUserId
 import org.assertj.core.api.Assertions.assertThat
 import org.junit.jupiter.api.Test
@@ -68,7 +69,7 @@ class JournalCreateApplicationServiceTests {
         return JournalCreateApplicationService(
             currentUserPort = FixedCurrentUserPort(IdentityUserId("shared-user-42")),
             journalCreateFingerprint = JournalCreateFingerprint(),
-            journalCreateTransactionalAttempt = JournalCreateTransactionalAttempt(
+            journalCreateUnitPort = JpaJournalCreateUnitAdapter(
                 journalIdGenerator = FixedJournalIdGenerator(fixedJournalId),
                 journalStore = store,
                 idempotencyStore = idempotencyStore,

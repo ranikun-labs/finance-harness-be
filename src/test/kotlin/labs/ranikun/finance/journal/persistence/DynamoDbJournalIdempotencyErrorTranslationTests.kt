@@ -45,6 +45,19 @@ class DynamoDbJournalIdempotencyErrorTranslationTests {
     )
 
     @Test
+    fun putItemAsksForOldItemOnConditionFailure() {
+        Mockito.`when`(client.putItem(any(PutItemRequest::class.java)))
+            .thenThrow(ConditionalCheckFailedException.builder().build())
+
+        assertThatThrownBy { save() }.isInstanceOf(JournalIdempotencyNamespaceViolationException::class.java)
+
+        val captor = org.mockito.ArgumentCaptor.forClass(PutItemRequest::class.java)
+        Mockito.verify(client).putItem(captor.capture())
+        assertThat(captor.value.returnValuesOnConditionCheckFailureAsString()).isEqualTo("ALL_OLD")
+        assertThat(captor.value.conditionExpression()).isEqualTo("attribute_not_exists(#pk)")
+    }
+
+    @Test
     fun retryAfterLostResponseWithSameJournalAndFingerprintSucceeds() {
         Mockito.`when`(client.putItem(any(PutItemRequest::class.java)))
             .thenThrow(
