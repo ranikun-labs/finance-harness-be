@@ -131,14 +131,45 @@ DynamoDB 모드의 `db`는 저널 테이블을 GetItem으로 한 번 읽어 본 
 - 읽기와 쓰기 사이에 경쟁 변경을 실제로 커밋시키는 시험이 삭제 대 수정, 삭제 대 복구, 회고 추가 대 저널 삭제·수정에 있다.
 - DynamoDB Local은 `TransactionConflict`를 내지 않는다. 충돌 재시도는 모의 클라이언트 시험(`...MappingTests`)으로만 확인했다.
 - `DynamoDbJournalLostResponseTests`: 저장된 뒤 첫 응답을 버리고 SDK가 실제로 다시 보내게 해, 모든 쓰기가 자기 결과를 돌려주는지 확인한다.
+- `DynamoDbJournalMetricsTests`: 결과 분류, SDK 재전송과 최종 결과의 구분, 충돌 재시도와 소진 집계, 식별자 미노출을 확인한다.
 - 스위치 조합 시험(`JournalDynamoDbSwitchGuardTests`): 32개 조합 중 모두 켬과 모두 끔만 기동된다.
 - Docker가 없는 환경에서는 Testcontainers 시험이 실패하며 CI에서 확인한다.
 
+## 지표와 경보 제안
+DynamoDB 모드에서만 등록한다. SDK 클라이언트의 인터셉터 하나(`DynamoDbJournalMetrics`)가 모든 호출을 기록하므로 어댑터는 호출마다 기록하지 않는다.
+태그는 유한한 값만 쓴다. 사용자·저널 ID, 키, 테이블 이름, 예외 메시지는 태그와 로그에 남기지 않는다.
+
+| 지표(Prometheus 이름) | 태그 | 뜻 |
+|---|---|---|
+| `ranikun_dynamodb_request_duration_seconds` | `operation`, `outcome` | 호출 하나의 최종 결과와 시간. SDK 내부 재시도와 대기를 포함한다 |
+| `ranikun_dynamodb_request_retries_total` | `operation` | SDK가 같은 호출을 다시 보낸 횟수. 결국 성공한 호출도 센다 |
+| `ranikun_dynamodb_conflict_retries_total` | `operation`(`edit`, `transition`, `append`) | 다른 쓰기에 져서 앱이 다시 판정한 횟수. 조건 실패와 `TransactionConflict`를 함께 센다 |
+| `ranikun_dynamodb_conflict_exhausted_total` | 위와 같음 | 8회 모두 져서 일시 실패로 끝난 건수 |
+| `ranikun_journal_idempotency_orphans_total` | 없음 | 생성 멱등 기록이 가리킨 본문이 없는 건수 |
+
+- `outcome`: `success`, `condition_failed`, `conflict`, `throttled`, `timeout`, `error`. 앞의 셋은 정상 업무 흐름이므로 오류로 세지 않는다.
+- 취소된 트랜잭션에 사유가 섞이면 충돌, 조건 실패, 스로틀 순서로 하나만 고른다. 같은 토큰의 앞선 전송이 처리 중인 경우(`TransactionInProgress`)는 `error`다.
+- `operation`: `get_item`, `batch_get_item`, `query`, `put_item`, `transact_write_items`, 그 밖은 `other`.
+- readiness의 첫 확인도 `get_item`에 포함된다.
+- 생성은 충돌해도 앱이 다시 시도하지 않는다. `transact_write_items`의 `conflict`로만 보인다.
+- 소진과 본문 없음 지표는 0부터 내보낸다. 처음 나타난 값은 `increase()`가 증가로 보지 않기 때문이다.
+
+아래 경보는 **제안**이다. 실제 경보는 만들지 않았고, 임계값은 측정값이 아니라 시작점이다. 실제 트래픽을 본 뒤 정한다.
+
+| 지표 | 조건(제안) | 의미 | 심각도(제안) |
+|---|---|---|---|
+| `..._request_duration_seconds_count` | 5분 동안 `error`와 `timeout`이 전체의 5% 초과이고 5건 이상 | DynamoDB 장애, 권한 회수, 테이블 설정 오류. readiness에는 나타나지 않는다 | 긴급 |
+| 〃 | 5분 동안 `throttled` 5건 이상 | SDK 재시도로도 못 넘긴 용량 부족이나 특정 사용자 파티션 쏠림 | 주의 |
+| `..._request_duration_seconds_bucket` | 10분 동안 `get_item`·`query` p95 100ms 초과, `transact_write_items` p95 250ms 초과 | 저장소 지연 증가 | 주의 |
+| `..._request_retries_total` | 10분 동안 전체 호출의 5% 초과 | 아직 성공하지만 저장소나 네트워크가 불안정하다 | 주의 |
+| `..._conflict_exhausted_total` | 10분 동안 1건 이상 | 사용자가 쓰기 실패를 봤다. 같은 저널에 요청이 몰렸다 | 주의 |
+| `..._idempotency_orphans_total` | 1건 이상 | 함께 쓰인 본문이 사라졌다. 자료 손상이나 잘못된 이관을 의심한다 | 긴급 |
+
 ## 켜기 전 남은 조건
 1. 운영 프로필은 아직 막혀 있다. `local`·`test` 밖에서는 기동하지 않는다. 허용은 아래 조건을 닫은 뒤 따로 결정한다.
-2. 실제 DynamoDB에서 동시 회고 추가의 충돌 비율과 재시도 횟수를 측정하지 않았다.
+2. 실제 DynamoDB에서 동시 회고 추가의 충돌 비율과 재시도 횟수를 측정하지 않았다. 지표는 있지만 측정값은 없다.
 3. 기존 PostgreSQL 데이터의 이관은 없다. DynamoDB로 만든 저널만 목록 항목이 있다.
-4. 테이블과 IAM 권한, DynamoDB 호출 오류·지연 지표와 경보가 없다. readiness는 기동 뒤 장애를 보지 않으므로 경보가 먼저 필요하다.
+4. 테이블, IAM 권한, 실제 경보가 없다. readiness는 기동 뒤 장애를 보지 않으므로 경보가 먼저 필요하다. 위 제안의 임계값과 받을 사람도 정해야 한다.
 5. 키워드 검색용 색인은 이번 범위에서 제외했다.
 6. 민감 필드(reasoning, keyContent, 질문, 제목, 회고 본문)는 평문이다. 암호화는 RPL-424에서 다룬다.
 
