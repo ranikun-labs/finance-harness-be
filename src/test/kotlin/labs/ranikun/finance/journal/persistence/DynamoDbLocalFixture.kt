@@ -1,0 +1,66 @@
+package labs.ranikun.finance.journal.persistence
+
+import org.testcontainers.containers.GenericContainer
+import org.testcontainers.utility.DockerImageName
+import software.amazon.awssdk.auth.credentials.AwsBasicCredentials
+import software.amazon.awssdk.auth.credentials.StaticCredentialsProvider
+import software.amazon.awssdk.regions.Region
+import software.amazon.awssdk.services.dynamodb.DynamoDbClient
+import software.amazon.awssdk.services.dynamodb.model.AttributeDefinition
+import software.amazon.awssdk.services.dynamodb.model.BillingMode
+import software.amazon.awssdk.services.dynamodb.model.CreateTableRequest
+import software.amazon.awssdk.services.dynamodb.model.KeySchemaElement
+import software.amazon.awssdk.services.dynamodb.model.KeyType
+import software.amazon.awssdk.services.dynamodb.model.ScalarAttributeType
+import java.net.URI
+import java.util.UUID
+
+/**
+ * DynamoDB Local(Testcontainers, amazon/dynamodb-local:2.5.2) 공용 시험 기반.
+ * 자격 증명은 DynamoDB Local용 더미 값이며 컨테이너 주소로만 접속한다. 실제 AWS에는 연결하지 않는다.
+ * Docker가 없으면 컨테이너 시작에서 실패한다(건너뛰지 않는다).
+ */
+object DynamoDbLocalFixture {
+
+    private const val IMAGE = "amazon/dynamodb-local:2.5.2"
+    private const val PORT = 8000
+
+    private val container by lazy {
+        GenericContainer(DockerImageName.parse(IMAGE)).withExposedPorts(PORT).also { it.start() }
+    }
+
+    private val endpoint: String by lazy {
+        "http://${container.host}:${container.getMappedPort(PORT)}"
+    }
+
+    private val client: DynamoDbClient by lazy {
+        DynamoDbClient.builder()
+            .endpointOverride(URI.create(endpoint))
+            .region(Region.US_EAST_1)
+            .credentialsProvider(StaticCredentialsProvider.create(AwsBasicCredentials.create("local", "local")))
+            .build()
+    }
+
+    /** 테스트마다 새 테이블을 만들고, 그 테이블을 가리키는 어댑터를 돌려준다. */
+    fun newRepository(): DynamoDbJournalIdempotencyRepositoryAdapter {
+        val tableName = "finance-idem-it-" + UUID.randomUUID().toString().replace("-", "")
+        client.createTable(
+            CreateTableRequest.builder()
+                .tableName(tableName)
+                .attributeDefinitions(
+                    AttributeDefinition.builder().attributeName("pk").attributeType(ScalarAttributeType.S).build(),
+                    AttributeDefinition.builder().attributeName("sk").attributeType(ScalarAttributeType.S).build(),
+                )
+                .keySchema(
+                    KeySchemaElement.builder().attributeName("pk").keyType(KeyType.HASH).build(),
+                    KeySchemaElement.builder().attributeName("sk").keyType(KeyType.RANGE).build(),
+                )
+                .billingMode(BillingMode.PAY_PER_REQUEST)
+                .build(),
+        )
+        return DynamoDbJournalIdempotencyRepositoryAdapter(
+            client,
+            JournalIdempotencyDynamoDbProperties(tableName = tableName, region = "us-east-1", endpoint = endpoint),
+        )
+    }
+}
