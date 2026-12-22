@@ -1,5 +1,6 @@
 package labs.ranikun.finance.journal.persistence
 
+import labs.ranikun.finance.common.persistence.ConditionalOnPostgresStore
 import labs.ranikun.finance.identity.application.IdentityUserId
 import labs.ranikun.finance.journal.application.JournalDeletedListPort
 import labs.ranikun.finance.journal.application.JournalDeletedRecord
@@ -9,6 +10,7 @@ import java.util.UUID
 
 /** [JournalDeletedListPort]의 PostgreSQL 구현(기준 구현). */
 @Repository
+@ConditionalOnPostgresStore
 class JdbcJournalDeletedListAdapter(private val jdbc: JdbcTemplate) : JournalDeletedListPort {
 
     // 건수는 Int라 문자열로 넣어도 안전하다. 바인딩하지 않아 포트로 옮기기 전과 같은 SQL 문이 실행된다.

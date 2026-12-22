@@ -4,7 +4,6 @@ import labs.ranikun.finance.identity.application.IdentityUserId
 import labs.ranikun.finance.journal.application.JournalDeletedListPort
 import labs.ranikun.finance.journal.application.JournalDeletedRecord
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty
-import org.springframework.context.annotation.Primary
 import org.springframework.stereotype.Component
 import software.amazon.awssdk.core.exception.SdkException
 import software.amazon.awssdk.services.dynamodb.DynamoDbClient
@@ -23,7 +22,6 @@ import java.util.UUID
  * 항목의 리비전은 본문과 어긋나지 않는다.
  */
 @Component
-@Primary
 @ConditionalOnProperty(prefix = JOURNAL_MUTATION_DYNAMODB_PREFIX, name = [JOURNAL_MUTATION_DYNAMODB_ENABLED], havingValue = "true")
 class DynamoDbJournalDeletedListAdapter(
     private val client: DynamoDbClient,

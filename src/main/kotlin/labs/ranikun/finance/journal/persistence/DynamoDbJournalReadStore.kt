@@ -7,7 +7,6 @@ import labs.ranikun.finance.journal.application.JournalListRecord
 import labs.ranikun.finance.journal.application.JournalReadStore
 import org.springframework.beans.factory.annotation.Value
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty
-import org.springframework.context.annotation.Primary
 import org.springframework.dao.DataAccessException
 import org.springframework.dao.TransientDataAccessResourceException
 import org.springframework.stereotype.Component
@@ -39,7 +38,6 @@ const val JOURNAL_READ_STORE_DYNAMODB_ENABLED = "enabled"
  * 다른 저널 스위치와 함께만 켤 수 있다([JournalDynamoDbSwitchGuard]). 생성이 PostgreSQL이면 방금 만든 저널이 목록에 없다.
  */
 @Component
-@Primary
 @ConditionalOnProperty(prefix = JOURNAL_READ_STORE_DYNAMODB_PREFIX, name = [JOURNAL_READ_STORE_DYNAMODB_ENABLED], havingValue = "true")
 class DynamoDbJournalReadStore(
     private val client: DynamoDbClient,

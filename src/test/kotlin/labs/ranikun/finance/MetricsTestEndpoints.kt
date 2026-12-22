@@ -1,11 +1,13 @@
 package labs.ranikun.finance
 
+import labs.ranikun.finance.common.persistence.ConditionalOnPostgresStore
 import jakarta.persistence.EntityManager
 import org.springframework.transaction.annotation.Transactional
 import org.springframework.web.bind.annotation.GetMapping
 import org.springframework.web.bind.annotation.RestController
 
 @RestController
+@ConditionalOnPostgresStore
 class MetricsTestEndpoints(
     private val entityManager: EntityManager,
 ) {

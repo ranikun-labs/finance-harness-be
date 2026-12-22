@@ -52,6 +52,10 @@ class JournalIdempotencyDynamoDbConfiguration(
         return builder.build()
     }
 
+    /** 이름이 `db`라서 준비 상태(readiness) 묶음 설정을 모드별로 나누지 않아도 된다. 이 모드에는 데이터소스의 `db`가 없다. */
+    @Bean
+    fun dbHealthIndicator(client: DynamoDbClient) = DynamoDbJournalStoreHealthIndicator(client, properties.tableName)
+
     companion object {
         private val ALLOWED_PROFILES = setOf("local", "test")
     }

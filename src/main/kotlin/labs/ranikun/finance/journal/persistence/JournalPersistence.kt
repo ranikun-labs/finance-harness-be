@@ -1,5 +1,6 @@
 package labs.ranikun.finance.journal.persistence
 
+import labs.ranikun.finance.common.persistence.ConditionalOnPostgresStore
 import labs.ranikun.finance.identity.application.IdentityUserId
 import labs.ranikun.finance.journal.application.JournalCreateCommand
 import labs.ranikun.finance.journal.application.JournalStore
@@ -10,6 +11,7 @@ import java.time.Instant
 import java.util.UUID
 
 @Repository
+@ConditionalOnPostgresStore
 class JpaJournalStore(
     private val journalRepository: JournalJpaRepository,
     private val investmentJournalRepository: InvestmentJournalJpaRepository,

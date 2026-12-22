@@ -7,7 +7,6 @@ import labs.ranikun.finance.journal.application.JournalRetrospectiveAppendResult
 import labs.ranikun.finance.journal.application.JournalRetrospectivePort
 import labs.ranikun.finance.journal.application.RetrospectiveContent
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty
-import org.springframework.context.annotation.Primary
 import org.springframework.dao.DataAccessResourceFailureException
 import org.springframework.dao.DataIntegrityViolationException
 import org.springframework.dao.TransientDataAccessResourceException
@@ -57,7 +56,6 @@ const val JOURNAL_RETROSPECTIVE_DYNAMODB_ENABLED = "enabled"
  * SDK 예외는 원인을 붙이지 않는다. 메시지에 항목 내용이 섞일 수 있기 때문이다.
  */
 @Component
-@Primary
 @ConditionalOnProperty(
     prefix = JOURNAL_RETROSPECTIVE_DYNAMODB_PREFIX,
     name = [JOURNAL_RETROSPECTIVE_DYNAMODB_ENABLED],

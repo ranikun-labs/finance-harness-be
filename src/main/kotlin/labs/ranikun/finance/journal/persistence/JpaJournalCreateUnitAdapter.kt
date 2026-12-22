@@ -1,5 +1,6 @@
 package labs.ranikun.finance.journal.persistence
 
+import labs.ranikun.finance.common.persistence.ConditionalOnPostgresStore
 import labs.ranikun.finance.identity.application.IdentityUserId
 import labs.ranikun.finance.journal.application.JOURNAL_CREATE_OPERATION
 import labs.ranikun.finance.journal.application.JournalCreateUnitPort
@@ -10,7 +11,6 @@ import labs.ranikun.finance.journal.application.JournalIdGenerator
 import labs.ranikun.finance.journal.application.JournalNotFoundException
 import labs.ranikun.finance.journal.application.JournalStore
 import labs.ranikun.finance.journal.domain.JournalIdempotencyRepository
-import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty
 import org.springframework.jdbc.core.JdbcTemplate
 import org.springframework.stereotype.Component
 import org.springframework.transaction.annotation.Transactional
@@ -24,7 +24,7 @@ import java.util.UUID
  * `finance.journal.idempotency.store`가 jpa(미설정 포함)일 때만 등록된다.
  */
 @Component
-@ConditionalOnProperty(prefix = JOURNAL_IDEMPOTENCY_STORE_PREFIX, name = [JOURNAL_IDEMPOTENCY_STORE_NAME], havingValue = "jpa", matchIfMissing = true)
+@ConditionalOnPostgresStore
 class JpaJournalCreateUnitAdapter(
     private val journalIdGenerator: JournalIdGenerator,
     private val journalStore: JournalStore,

@@ -1,5 +1,6 @@
 package labs.ranikun.finance.journal.persistence
 
+import labs.ranikun.finance.common.persistence.ConditionalOnPostgresStore
 import labs.ranikun.finance.identity.application.IdentityUserId
 import labs.ranikun.finance.journal.application.JournalCursor
 import labs.ranikun.finance.journal.application.JournalDetailRecord
@@ -15,6 +16,7 @@ import java.time.OffsetDateTime
 import java.util.UUID
 
 @Repository
+@ConditionalOnPostgresStore
 class JdbcJournalReadStore(
     private val jdbcTemplate: JdbcTemplate,
 ) : JournalReadStore {

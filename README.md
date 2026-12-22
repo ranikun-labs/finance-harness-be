@@ -91,7 +91,7 @@ docker compose exec finance-harness-be wget -Y off -q -O - http://127.0.0.1:8081
 
 If a proxy-managed build requires a session CA, pass it as a BuildKit secret rather than copying it into the context or image: `docker build --secret id=proxy_ca,src="$CODEX_PROXY_CERT" -t finance-harness-be:local .`, then start the Compose service without `--build`.
 
-The image's readiness health check includes the database connection and reports no component details. The application listener uses port `8080`; limit inbound EC2 security-group access to the intended load balancer or client networks. `FINANCE_HTTP_BIND_ADDRESS` can change the host bind address, and `FINANCE_IMAGE_TAG` selects the built image tag. Actuator uses a separate listener on port `8081`; Compose does not publish this port on the host.
+The image's readiness health check includes the database connection and reports no component details. When every journal DynamoDB switch is on (`local` and `test` profiles only), the service starts without PostgreSQL and readiness checks the journal table instead; see `docs/dynamodb-readstore-design.md`. The application listener uses port `8080`; limit inbound EC2 security-group access to the intended load balancer or client networks. `FINANCE_HTTP_BIND_ADDRESS` can change the host bind address, and `FINANCE_IMAGE_TAG` selects the built image tag. Actuator uses a separate listener on port `8081`; Compose does not publish this port on the host.
 
 ### Local container smoke test
 

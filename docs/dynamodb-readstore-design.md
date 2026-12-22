@@ -49,7 +49,7 @@ JDBC 구현이 기준이고, DynamoDB 구현은 `JournalReadStoreContractTests`�
 - 삭제 목록은 `begins_with(sk, 'DEL#')` 역순 Query(ConsistentRead)다. 응답 필드가 항목에 모두 있어 본문을 읽지 않는다. 요청 수를 채우거나 `LastEvaluatedKey`가 없을 때 끝난다. 정렬은 PostgreSQL과 같이 삭제 시각, ID 내림차순이다.
 
 ### 실패와 재시도
-- 본문 조건 실패와 `TransactionConflict`: 본문을 다시 읽어 처음부터 판정한다. 최대 5회이고, 계속 지면 일시 실패다.
+- 본문 조건 실패와 `TransactionConflict`: 본문을 다시 읽어 처음부터 판정한다. 회고와 같이 최대 8회이고 사이에 무작위로 늘어나는 대기를 둔다. 계속 지면 일시 실패다.
 - 스로틀링과 처리 중(`TransactionInProgress`): 일시 실패다. 그 밖의 취소와 SDK 오류: 다시 시도하지 않고 실패한다.
 - SDK 내부 재전송: 요청마다 `ClientRequestToken`을 붙여 두 번 적용되거나 자기 쓰기와 충돌하지 않게 한다.
 - 호출자의 응답 유실 재시도: 이미 원하는 상태이고 현재 리비전이 기대값 + 1이면 성공이다. PostgreSQL과 같은 판정이며, 다른 요청이 같은 상태를 만든 경우와 구분하지 않는다. 수정의 재시도는 두 저장소 모두 리비전 충돌이다.
@@ -98,12 +98,35 @@ JDBC 구현이 기준이고, DynamoDB 구현은 `JournalReadStoreContractTests`�
 모두 켜도 `local`·`test` 프로필 밖에서는 기동을 거부한다(`JournalIdempotencyDynamoDbConfiguration`).
 회고 API 공개 여부(`finance.journal.retrospectives.enabled`)는 저장소와 무관한 별도 설정이다.
 
+## PostgreSQL 없이 기동
+다섯 스위치를 모두 켜면 PostgreSQL 접속 설정이 없어도 기동하고 저널·회고 API 전체가 동작한다. 별도 스위치는 없고 `finance.journal.idempotency.store` 값에서 유도한다.
+
+| PostgreSQL을 쓰는 곳 | DynamoDB 모드 |
+|---|---|
+| 데이터소스와 연결 풀 | `PostgresAutoConfigurationFilter`가 `DataSourceAutoConfiguration`을 뺀다 |
+| Flyway, Hibernate, JPA 리포지토리, JdbcTemplate, 트랜잭션 관리자, 연결 풀 지표 | 데이터소스가 있을 때만 구성되므로 함께 빠진다 |
+| PostgreSQL 어댑터 7개(`Jdbc...`, `Jpa...`) | `@ConditionalOnPostgresStore`로 등록하지 않는다 |
+| JDBC 실행 시간 지표 | `@ConditionalOnPostgresStore`로 등록하지 않는다 |
+| readiness의 `db` | `DynamoDbJournalStoreHealthIndicator`가 같은 이름으로 대신한다 |
+
+- 저널 외 도메인(사용자 확인, 일반 분석, 공시 데이터)은 PostgreSQL을 쓰지 않는다. 스케줄러와 DB 세션 저장소도 없다.
+- 트랜잭션 경계는 PostgreSQL 구현 안에만 있다. 서비스는 트랜잭션도 연결도 잡지 않는다.
+- 기본 모드는 전과 같다. 접속 설정이 없으면 기동하지 않는다.
+
+### readiness가 보는 것
+DynamoDB 모드의 `db`는 저널 테이블을 GetItem으로 한 번 읽어 본 뒤 계속 정상으로 답한다.
+- 첫 확인으로 테이블 이름·리전·권한이 틀린 배포가 트래픽을 받기 전에 걸러진다. 앱이 이미 쓰는 GetItem 권한만 쓴다. 파티션 키를 제한하는 IAM 조건을 둔다면 `HEALTH#READINESS` 키를 허용해야 한다.
+- 확인 뒤에는 부르지 않는다. DynamoDB는 모든 인스턴스가 함께 쓰므로 일시 장애 때 모두 빼도 나아지지 않고 저널과 무관한 API까지 멈춘다.
+- 대가: 기동 뒤에 생긴 DynamoDB 장애나 권한 회수는 readiness에 나타나지 않는다. 요청 오류율로 감시해야 한다.
+
 ## 시험
 - `DynamoDbJournalReadStoreContractTests`(DynamoDB Local, Testcontainers)와 `JdbcJournalReadStoreTests`(PostgreSQL)가 같은 `JournalReadStoreContractTests`를 실행한다.
 - 공통 시험: 사용자 격리(상세·열린 질문·목록), 남의 커서로 남의 항목이 안 보임, 모든 페이지를 끝까지 돌며 중복·누락 0, 같은 시각 다건(최상위 비트가 1인 UUID 포함), 마이크로초 시각, 삭제 항목이 많아도 페이지가 채워짐, type 필터와 커서.
 - 수정·삭제·복구는 `JournalMutationUnitPortContractTests`, 삭제 목록은 `JournalDeletedListPortContractTests`를 PostgreSQL과 DynamoDB Local이 함께 통과한다. DynamoDB 쪽은 시험마다 본문과 목록 항목이 맞는지도 확인한다.
 - 조회 계약은 삭제를 기존 형식으로 했을 때와 실제 삭제 경로로 했을 때 두 번 돌린다.
-- `JournalDynamoDbLifecycleApiIntegrationTests`: 스위치를 모두 켜고 HTTP 상태 코드와 응답 모양을 확인한다.
+- `JournalDynamoDbLifecycleApiIntegrationTests`: PostgreSQL 컨테이너와 접속 설정 없이 스위치를 모두 켜고 기동, readiness, 저널·회고 API 전체 흐름을 확인한다.
+- `StoreSelectionStartupTests`: 기본 모드에서 접속 설정이 없을 때, DynamoDB 모드에서 테이블 이름이 없을 때, 스위치 일부만 켰을 때 실제 애플리케이션이 기동하지 않는지 확인한다.
+- `JournalServiceTransactionBoundaryIntegrationTests`: PostgreSQL 경로에서 뒤쪽 쓰기가 실패하면 앞쪽 쓰기도 되돌려지고, 서비스가 연결을 잡지 않는지 확인한다.
 - 회고는 `JournalRetrospectivePortContractTests`를 PostgreSQL과 DynamoDB Local이 함께 통과한다. DynamoDB 쪽은 시험마다 회고 본문·목록·멱등 기록이 한 건씩 짝을 이루는지도 확인한다.
 - 읽기와 쓰기 사이에 경쟁 변경을 실제로 커밋시키는 시험이 삭제 대 수정, 삭제 대 복구, 회고 추가 대 저널 삭제·수정에 있다.
 - DynamoDB Local은 `TransactionConflict`를 내지 않는다. 충돌 재시도는 모의 클라이언트 시험(`...MappingTests`)으로만 확인했다.
@@ -112,16 +135,12 @@ JDBC 구현이 기준이고, DynamoDB 구현은 `JournalReadStoreContractTests`�
 - Docker가 없는 환경에서는 Testcontainers 시험이 실패하며 CI에서 확인한다.
 
 ## 켜기 전 남은 조건
-1. 스위치를 모두 켜면 저널과 회고의 읽기·쓰기는 PostgreSQL 표를 쓰지 않는다. 그래도 PostgreSQL 연결은 필요하다. 남은 이유는 다음과 같다.
-   - 서비스 4곳(`JournalUpdateService`, `JournalLifecycleService`, `JournalRetrospectiveService`, `JournalIdempotencyRecovery`)의 `@Transactional`이 요청마다 PostgreSQL 트랜잭션을 연다. DynamoDB 재시도로 기다리는 동안에도 연결을 잡고 있다.
-   - 데이터소스 설정(`FINANCE_DB_URL` 등)이 필수이고, 기동 때 Flyway가 마이그레이션을 적용하고 Hibernate가 표를 검증한다(`ddl-auto: validate`).
-   - PostgreSQL 어댑터(`Jdbc...Adapter`, `JpaJournalStore`, Spring Data 리포지토리)가 스위치와 무관하게 빈으로 등록된다. DynamoDB 빈은 `@Primary`로 앞설 뿐이다.
-   - 준비 상태 확인(readiness)에 `db`가 들어 있어 PostgreSQL이 끊기면 트래픽을 받지 않는다.
-   - JDBC 실행 시간 지표(`JdbcStatementDurationMetrics`)가 데이터소스를 감싼다.
+1. 운영 프로필은 아직 막혀 있다. `local`·`test` 밖에서는 기동하지 않는다. 허용은 아래 조건을 닫은 뒤 따로 결정한다.
 2. 실제 DynamoDB에서 동시 회고 추가의 충돌 비율과 재시도 횟수를 측정하지 않았다.
 3. 기존 PostgreSQL 데이터의 이관은 없다. DynamoDB로 만든 저널만 목록 항목이 있다.
-4. 키워드 검색용 색인은 이번 범위에서 제외했다.
-5. 민감 필드(reasoning, keyContent, 질문, 제목)는 평문이다. 암호화는 RPL-424에서 다룬다.
+4. 테이블과 IAM 권한, DynamoDB 호출 오류·지연 지표와 경보가 없다. readiness는 기동 뒤 장애를 보지 않으므로 경보가 먼저 필요하다.
+5. 키워드 검색용 색인은 이번 범위에서 제외했다.
+6. 민감 필드(reasoning, keyContent, 질문, 제목, 회고 본문)는 평문이다. 암호화는 RPL-424에서 다룬다.
 
 ## 미결
 - 목록 항목 크기는 본문과 별개로 작다(journalId, type)이므로 400KB 한도 위험은 본문 쪽뿐이다.
