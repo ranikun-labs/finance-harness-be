@@ -40,7 +40,7 @@ interface JournalCreateUnitPort {
      * - 삭제된 저널이면 현재 리비전을 담아 [JournalDeletedException]을 던진다.
      * - 없는 저널과 남의 저널은 구분하지 않고 [JournalNotFoundException]을 던진다. 남의 저널은 삭제 여부도 드러내지 않는다.
      * - 이미 커밋된 삭제·복구를 반드시 반영한다(오래된 읽기 금지).
-     * - 호출자는 트랜잭션 안에서 부른다. 트랜잭션을 쓰는 구현은 그 트랜잭션이 끝날 때까지 상태를 고정하고, 트랜잭션이 없으면 거부한다.
+     * - 호출자의 트랜잭션은 필요 없다. 트랜잭션을 쓰는 구현이 스스로 열고, 이미 열려 있으면 참여해 끝날 때까지 상태를 고정한다.
      */
     fun requireActiveForReplay(owner: IdentityUserId, journalId: UUID)
 }

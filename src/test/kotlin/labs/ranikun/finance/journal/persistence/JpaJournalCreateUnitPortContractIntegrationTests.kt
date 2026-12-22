@@ -3,6 +3,7 @@ package labs.ranikun.finance.journal.persistence
 import labs.ranikun.finance.TestcontainersConfiguration
 import labs.ranikun.finance.identity.application.IdentityUserId
 import labs.ranikun.finance.journal.application.JournalCreateUnitPort
+import labs.ranikun.finance.journal.application.JournalDeletedException
 import labs.ranikun.finance.journal.application.JournalIdGenerator
 import labs.ranikun.finance.journal.domain.JournalIdempotencyRepository
 import org.assertj.core.api.Assertions.assertThat
@@ -17,13 +18,16 @@ import org.springframework.context.annotation.Import
 import org.springframework.context.annotation.Primary
 import org.springframework.jdbc.core.JdbcTemplate
 import org.springframework.test.context.ActiveProfiles
-import org.springframework.transaction.IllegalTransactionStateException
 import org.springframework.transaction.PlatformTransactionManager
 import org.springframework.transaction.TransactionDefinition
 import org.springframework.transaction.support.TransactionTemplate
 import java.sql.SQLException
 import java.time.Instant
 import java.util.UUID
+import java.util.concurrent.Executors
+import java.util.concurrent.Future
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.TimeoutException
 
 /**
  * PostgreSQL(Testcontainers) 기준 구현에서 [JournalCreateUnitPortContractTests]를 돌린다. Docker가 없으면 시험이 실패한다.
@@ -86,24 +90,30 @@ class JpaJournalCreateUnitPortContractIntegrationTests : JournalCreateUnitPortCo
     }
 
     @Test
-    fun replayCheckIsRefusedOutsideATransaction() {
-        assertThatThrownBy { port.requireActiveForReplay(IdentityUserId("tck-user-a"), UUID.randomUUID()) }
-            .isInstanceOf(IllegalTransactionStateException::class.java)
+    fun replayCheckWithoutACallerTransactionWaitsForAnInFlightDeleteAndSeesIt() {
+        val owner = IdentityUserId("tck-user-a")
+        val id = UUID.fromString("0190e8f0-8a00-7000-8000-0000000000e2")
+        insertJournal(owner, id)
+        val executor = Executors.newSingleThreadExecutor()
+        try {
+            lateinit var check: Future<*>
+            inCallerTransaction {
+                markDeleted(id)
+                check = executor.submit { port.requireActiveForReplay(owner, id) }
+                // 삭제가 아직 커밋되지 않았으므로 옛 상태로 답하지 않고 행 잠금을 기다려야 한다.
+                assertThatThrownBy { check.get(500, TimeUnit.MILLISECONDS) }.isInstanceOf(TimeoutException::class.java)
+            }
+            assertThatThrownBy { check.get(10, TimeUnit.SECONDS) }.hasCauseInstanceOf(JournalDeletedException::class.java)
+        } finally {
+            executor.shutdownNow()
+        }
     }
 
     @Test
     fun replayCheckKeepsTheJournalLockedUntilTheCallerTransactionEnds() {
         val owner = IdentityUserId("tck-user-a")
         val id = UUID.fromString("0190e8f0-8a00-7000-8000-0000000000e1")
-        jdbcTemplate.update(
-            """
-            INSERT INTO journals (id, identity_user_id, type, occurred_at, occurred_local_at, occurred_time_zone,
-                                  created_at, updated_at, revision)
-            VALUES (?, ?, 'investment', '2026-08-12T05:30:00Z', '2026-08-12T14:30:00', 'Asia/Seoul',
-                    '2026-08-12T05:31:00Z', '2026-08-12T05:31:00Z', 0)
-            """.trimIndent(),
-            id, owner.value,
-        )
+        insertJournal(owner, id)
         val otherTransaction = TransactionTemplate(transactionManager).apply {
             propagationBehavior = TransactionDefinition.PROPAGATION_REQUIRES_NEW
         }
@@ -121,6 +131,18 @@ class JpaJournalCreateUnitPortContractIntegrationTests : JournalCreateUnitPortCo
                 .isInstanceOfSatisfying(SQLException::class.java) { assertThat(it.sqlState).isEqualTo("55P03") }
         }
         lockElsewhere()
+    }
+
+    private fun insertJournal(owner: IdentityUserId, id: UUID) {
+        jdbcTemplate.update(
+            """
+            INSERT INTO journals (id, identity_user_id, type, occurred_at, occurred_local_at, occurred_time_zone,
+                                  created_at, updated_at, revision)
+            VALUES (?, ?, 'investment', '2026-08-12T05:30:00Z', '2026-08-12T14:30:00', 'Asia/Seoul',
+                    '2026-08-12T05:31:00Z', '2026-08-12T05:31:00Z', 0)
+            """.trimIndent(),
+            id, owner.value,
+        )
     }
 
     class ControllableJournalIdGenerator : JournalIdGenerator {

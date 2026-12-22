@@ -3,7 +3,6 @@ package labs.ranikun.finance.journal.application
 import labs.ranikun.finance.identity.application.CurrentUserPort
 import org.springframework.dao.DataAccessException
 import org.springframework.stereotype.Service
-import org.springframework.transaction.annotation.Transactional
 import java.time.Instant
 import java.util.UUID
 
@@ -29,7 +28,6 @@ class JournalRetrospectiveService(
     private val currentUser: CurrentUserPort,
     private val retrospectives: JournalRetrospectivePort,
 ) {
-    @Transactional
     fun append(journalId: UUID, key: String, content: RetrospectiveContent): JournalRetrospective =
         withoutSqlDetails {
             val owner = currentUser.currentUserId()
