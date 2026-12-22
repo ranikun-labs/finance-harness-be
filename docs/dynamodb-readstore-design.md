@@ -1,6 +1,6 @@
 # Journal 조회·변경 포트 DynamoDB 구현 메모 (RPL-566 설계, RPL-607 구현)
 
-상태: 구현됨, 기본 꺼짐. 조회는 `finance.journal.read-store.dynamodb.enabled=true`, 수정·삭제·복구·삭제 목록은 `finance.journal.mutation.dynamodb.enabled=true`로만 켠다. 운영·DEV에서 켜지 않는다.
+상태: 구현됨, 기본 꺼짐. 조회는 `finance.journal.read-store.dynamodb.enabled=true`, 수정·삭제·복구·삭제 목록은 `finance.journal.mutation.dynamodb.enabled=true`, 회고는 `finance.journal.retrospective.dynamodb.enabled=true`로만 켠다. 다섯 스위치(아래 "스위치 규칙")는 모두 함께만 켤 수 있다. 운영·DEV에서 켜지 않는다.
 
 ## 포트와 목적
 `JournalReadStore`(application)는 상세·열린 질문·목록 3개 읽기만 제공한다. 모든 메서드가 `owner`를 인자로 받는다.
@@ -13,6 +13,9 @@ JDBC 구현이 기준이고, DynamoDB 구현은 `JournalReadStoreContractTests`�
 | 활성 목록 항목 | `USER#<owner>` | `OCC#<발생 시각 고정폭>#<journalId>` | journalId, type |
 | 삭제 목록 항목 | `USER#<owner>` | `DEL#<삭제 시각 고정폭>#<journalId>` | journalId, type, revision, deletedAt |
 | 멱등성 기록 | `USER#<owner>` | `IDEM#<operation>#<key>` | 기존 설계와 동일 |
+| 회고 본문 | `USER#<owner>` | `RETRO#<journalId>#<retrospectiveId>` | retrospectiveId, journalId, createdAt, sourceRevision, body, 선택 필드 3개(없으면 속성도 없음) |
+| 회고 시간순 목록 | `USER#<owner>` | `RETROAT#<journalId>#<생성 시각 고정폭>#<retrospectiveId>` | retrospectiveId |
+| 회고 멱등 기록 | `USER#<owner>` | `IDEM#journal.retrospective.append.v1#<journalId>#<key>` | identityUserId, operation, idempotencyKey, journalId, retrospectiveId, createdAt |
 
 - 목록은 같은 PK에서 `sk BETWEEN OCC# AND 커서` 역순 Query(ConsistentRead)로 읽는다. 목록 항목은 생성 트랜잭션에서 본문·기록과 함께 쓴다.
 - 활성 저널은 `OCC#` 하나만, 삭제된 저널은 `DEL#` 하나만 가진다. 본문과 같은 트랜잭션으로만 바뀐다.
@@ -56,21 +59,66 @@ JDBC 구현이 기준이고, DynamoDB 구현은 `JournalReadStoreContractTests`�
 본문에만 `deletedAt`이 있고 `OCC#`이 남아 있는 항목은 활성 조회에서 빠지고(본문 확인), 복구도 된다. 단 `DEL#`이 없어 삭제 목록에는 나오지 않는다.
 이 형식을 만드는 제품 경로는 없었고 저장된 데이터도 없으므로 보정 작업은 두지 않는다.
 
+## 회고
+추가는 TransactWriteItems 한 번이다. 저널 본문은 조건 확인만 하고 바꾸지 않는다.
+
+| 순서 | 동작 | 조건 |
+|---|---|---|
+| 0 | 저널 본문 ConditionCheck | 리비전 = `sourceRevision`, `deletedAt` 없음 |
+| 1 | 멱등 기록 Put | 같은 키 없음 |
+| 2 | 회고 본문 Put | 같은 키 없음 |
+| 3 | 목록 항목 Put | 같은 키 없음 |
+
+- 판정 순서는 PostgreSQL과 같다: 저널 없음 → 같은 키의 기존 회고(내용이 같으면 재생, 다르면 키 재사용) → 리비전 충돌 → 추가. 내용 비교는 저장된 회고 본문과 직접 한다.
+- 저널 조건 실패, 멱등 기록 조건 실패, `TransactionConflict`: 아무것도 쓰이지 않았으므로 다시 읽어 처음부터 판정한다. 최대 8회이고 사이에 무작위로 늘어나는 대기를 둔다. 계속 지면 일시 실패다.
+- 키가 다른 동시 추가도 같은 저널 항목을 확인하므로 실제 DynamoDB에서는 충돌할 수 있다. 위 재시도로 모두 저장한다.
+- 결과를 모르는 실패(응답 유실, `TransactionInProgress`)는 예외다. 추가나 재생으로 답하지 않는다. 같은 키로 다시 요청하면 저장됐을 때는 재생, 아닐 때는 추가된다.
+- 목록은 저널이 활성인지 확인한 뒤 `RETROAT#<journalId>#` 역순 Query와 본문 BatchGetItem으로 읽는다(모두 ConsistentRead). 본문이 빠졌거나 `UnprocessedKeys`가 남으면 부분 결과 대신 실패한다.
+- 저널이 삭제돼도 회고 항목은 그대로 두고 응답에서만 감춘다. 복구하면 다시 보인다.
+
+### PostgreSQL과 다른 점
+- PostgreSQL은 저널 행 잠금을 기다린다. DynamoDB는 정해진 횟수만 다시 시도하므로, 한 저널에 추가가 심하게 몰리면 일시 실패(500)가 날 수 있다. 이때 저장된 것은 없고 키도 쓰이지 않는다.
+- 회고 ID의 유일성은 테이블 전체가 아니라 저널 안에서만 보장한다(서버가 만든 UUID).
+- 길이 제약은 DB가 아니라 요청 검증만 지킨다.
+- 저널을 물리 삭제할 때 회고를 함께 지우는 동작(`ON DELETE CASCADE`)은 없다. 저널을 물리 삭제하는 제품 경로가 없다. 만들 때는 회고 세 종류 항목도 지워야 한다.
+- 생성 시각은 DB 시계가 아니라 애플리케이션 시계다. 서버 간 시계 차이만큼 목록 순서가 실제 저장 순서와 다를 수 있다.
+
+## 응답 유실과 자동 재전송
+- 생성·수정·삭제·복구·회고 추가는 모두 TransactWriteItems이고 요청마다 `ClientRequestToken`을 명시한다. 저장된 뒤 응답이 유실돼 SDK가 다시 보내도 같은 요청으로 처리된다.
+- 토큰 없는 조건부 쓰기는 `DynamoDbJournalIdempotencyRepositoryAdapter.save`의 PutItem 하나다. 조건 실패 때 돌려받은 기존 항목이 자기 쓰기인지 비교한다. DynamoDB 생성 경로는 이 메서드를 부르지 않는다.
+
+## 스위치 규칙
+아래 다섯 값은 모두 켜거나 모두 꺼야 한다. 일부만 켜면 어느 방향이든 `JournalDynamoDbSwitchGuard`가 빈을 만들기 전에 기동을 거부하고 빠진 스위치를 알려 준다.
+- `finance.journal.idempotency.store=dynamodb`
+- `finance.journal.create-unit.dynamodb.enabled=true`
+- `finance.journal.read-store.dynamodb.enabled=true`
+- `finance.journal.mutation.dynamodb.enabled=true`
+- `finance.journal.retrospective.dynamodb.enabled=true`
+
+모두 켜도 `local`·`test` 프로필 밖에서는 기동을 거부한다(`JournalIdempotencyDynamoDbConfiguration`).
+회고 API 공개 여부(`finance.journal.retrospectives.enabled`)는 저장소와 무관한 별도 설정이다.
+
 ## 시험
 - `DynamoDbJournalReadStoreContractTests`(DynamoDB Local, Testcontainers)와 `JdbcJournalReadStoreTests`(PostgreSQL)가 같은 `JournalReadStoreContractTests`를 실행한다.
 - 공통 시험: 사용자 격리(상세·열린 질문·목록), 남의 커서로 남의 항목이 안 보임, 모든 페이지를 끝까지 돌며 중복·누락 0, 같은 시각 다건(최상위 비트가 1인 UUID 포함), 마이크로초 시각, 삭제 항목이 많아도 페이지가 채워짐, type 필터와 커서.
 - 수정·삭제·복구는 `JournalMutationUnitPortContractTests`, 삭제 목록은 `JournalDeletedListPortContractTests`를 PostgreSQL과 DynamoDB Local이 함께 통과한다. DynamoDB 쪽은 시험마다 본문과 목록 항목이 맞는지도 확인한다.
 - 조회 계약은 삭제를 기존 형식으로 했을 때와 실제 삭제 경로로 했을 때 두 번 돌린다.
 - `JournalDynamoDbLifecycleApiIntegrationTests`: 스위치를 모두 켜고 HTTP 상태 코드와 응답 모양을 확인한다.
-- 변경 스위치의 시작 거부 시험은 `DynamoDbJournalMutationStartupTests`다. 생성·조회·멱등 저장소 중 하나라도 DynamoDB가 아니면 기동을 거부한다.
-- 시작 거부 시험(`DynamoDbJournalReadStoreStartupTests`): 조회만 켬, 생성만 있고 멱등 저장소가 다름, 멱등 저장소만 있고 생성이 꺼짐은 거부한다. 모두 켬은 성공하고, 기본값은 꺼짐이다.
+- 회고는 `JournalRetrospectivePortContractTests`를 PostgreSQL과 DynamoDB Local이 함께 통과한다. DynamoDB 쪽은 시험마다 회고 본문·목록·멱등 기록이 한 건씩 짝을 이루는지도 확인한다.
+- 읽기와 쓰기 사이에 경쟁 변경을 실제로 커밋시키는 시험이 삭제 대 수정, 삭제 대 복구, 회고 추가 대 저널 삭제·수정에 있다.
+- DynamoDB Local은 `TransactionConflict`를 내지 않는다. 충돌 재시도는 모의 클라이언트 시험(`...MappingTests`)으로만 확인했다.
+- `DynamoDbJournalLostResponseTests`: 저장된 뒤 첫 응답을 버리고 SDK가 실제로 다시 보내게 해, 모든 쓰기가 자기 결과를 돌려주는지 확인한다.
+- 스위치 조합 시험(`JournalDynamoDbSwitchGuardTests`): 32개 조합 중 모두 켬과 모두 끔만 기동된다.
 - Docker가 없는 환경에서는 Testcontainers 시험이 실패하며 CI에서 확인한다.
 
 ## 켜기 전 남은 조건
-1. 회고가 아직 PostgreSQL에만 있다. DynamoDB로 만든 저널에는 회고를 쓰거나 읽을 수 없으므로 회고가 옮겨지기 전에는 켜지 않는다.
-   - 코드의 보호: `finance.journal.idempotency.store=dynamodb`는 `local`·`test` 프로필에서만 기동되고, 다른 DynamoDB 스위치는 모두 이 설정을 요구한다.
-   - 회고는 저장소 포트(`JournalRetrospectivePort`)로 분리했고 구현은 PostgreSQL뿐이다. DynamoDB 키 설계는 아직 정하지 않았다.
-2. 스위치를 모두 켜도 PostgreSQL 연결은 필요하다. 저널 서비스의 트랜잭션 경계와 다른 기능이 PostgreSQL을 쓴다.
+1. 스위치를 모두 켜면 저널과 회고의 읽기·쓰기는 PostgreSQL 표를 쓰지 않는다. 그래도 PostgreSQL 연결은 필요하다. 남은 이유는 다음과 같다.
+   - 서비스 4곳(`JournalUpdateService`, `JournalLifecycleService`, `JournalRetrospectiveService`, `JournalIdempotencyRecovery`)의 `@Transactional`이 요청마다 PostgreSQL 트랜잭션을 연다. DynamoDB 재시도로 기다리는 동안에도 연결을 잡고 있다.
+   - 데이터소스 설정(`FINANCE_DB_URL` 등)이 필수이고, 기동 때 Flyway가 마이그레이션을 적용하고 Hibernate가 표를 검증한다(`ddl-auto: validate`).
+   - PostgreSQL 어댑터(`Jdbc...Adapter`, `JpaJournalStore`, Spring Data 리포지토리)가 스위치와 무관하게 빈으로 등록된다. DynamoDB 빈은 `@Primary`로 앞설 뿐이다.
+   - 준비 상태 확인(readiness)에 `db`가 들어 있어 PostgreSQL이 끊기면 트래픽을 받지 않는다.
+   - JDBC 실행 시간 지표(`JdbcStatementDurationMetrics`)가 데이터소스를 감싼다.
+2. 실제 DynamoDB에서 동시 회고 추가의 충돌 비율과 재시도 횟수를 측정하지 않았다.
 3. 기존 PostgreSQL 데이터의 이관은 없다. DynamoDB로 만든 저널만 목록 항목이 있다.
 4. 키워드 검색용 색인은 이번 범위에서 제외했다.
 5. 민감 필드(reasoning, keyContent, 질문, 제목)는 평문이다. 암호화는 RPL-424에서 다룬다.
