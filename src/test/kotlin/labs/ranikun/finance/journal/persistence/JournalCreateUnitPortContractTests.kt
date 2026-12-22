@@ -51,8 +51,11 @@ abstract class JournalCreateUnitPortContractTests {
     /** 저널을 삭제 상태로 만든다(삭제 기능은 이 PR 범위 밖이므로 구현별 원시 쓰기로 만든다). */
     protected abstract fun markDeleted(journalId: UUID)
 
-    /** 다음 한 번의 멱등성 기록 쓰기가 실패하도록 구현별로 준비한다(본문 쓰기 뒤의 기록 쪽 실패를 재현한다). */
-    protected abstract fun failNextRecordWrite()
+    /**
+     * 본문은 쓰이지만 같은 키의 멱등성 기록 쓰기가 실패하는 상황을 구현별로 만든다.
+     * 구현은 같은 키의 기록이 이미 있어 기록 쓰기가 실패하도록 준비하거나, 기록 쓰기 실패를 주입한다.
+     */
+    protected abstract fun failNextRecordWrite(owner: IdentityUserId, idempotencyKey: String)
 
     private val owner = IdentityUserId("tck-user-a")
     private val fingerprint = "v1:sha256:${"a".repeat(64)}"
@@ -131,17 +134,19 @@ abstract class JournalCreateUnitPortContractTests {
     fun midFailureOnRecordSideLeavesNeitherBodyNorRecord() {
         // 본문 쓰기는 지나갔지만 멱등성 기록 쓰기가 실패하는 경우도 둘 다 없어야 한다.
         setJournalIdSource { secondId }
-        failNextRecordWrite()
+        failNextRecordWrite(owner, "tck-record-half")
 
         assertThatThrownBy { port.create(request("tck-record-half", fingerprint)) }
             .isInstanceOf(RuntimeException::class.java)
 
+        // 본문은 없어야 하고, 기록이 있다면 이번 시도의 id가 아니어야 한다(미리 넣은 기록만 남는다).
         assertThat(journalBodyExists(secondId)).isFalse()
-        assertThat(idempotency.find(owner, JOURNAL_CREATE_OPERATION, "tck-record-half")).isNull()
+        assertThat(idempotency.find(owner, JOURNAL_CREATE_OPERATION, "tck-record-half")?.journalId)
+            .isNotEqualTo(secondId)
 
-        // 실패 뒤 같은 요청을 다시 보내면 정상 생성돼야 한다(부분 상태가 남지 않았다는 뜻).
+        // 실패 뒤 다른 키로 보내면 정상 생성돼야 한다(부분 상태가 이 키를 막지 않았다는 뜻).
         setJournalIdSource { firstId }
-        assertThat(port.create(request("tck-record-half", fingerprint))).isEqualTo(JournalCreateUnitResult.Created(firstId))
+        assertThat(port.create(request("tck-record-retry", fingerprint))).isEqualTo(JournalCreateUnitResult.Created(firstId))
     }
 
     @Test

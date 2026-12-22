@@ -26,7 +26,7 @@ PostgreSQL(JPA)이 기준 구현으로 남고, 두 어댑터는 같은 포트 �
 ## 생성 단위 DynamoDB 구현 (RPL-607)
 | 항목 | PK | SK | 비고 |
 |---|---|---|---|
-| 저널 본문 | `USER#<owner>` | `JOURNAL#<journalId>` | 속성: journalId, identityUserId, type(INVESTMENT·STUDY), occurredAt, occurredLocalAt, occurredTimeZone, createdAt, updatedAt, revision=0, 유형별 필드. 삭제 표시는 `deletedAt` |
+| 저널 본문 | `USER#<owner>` | `JOURNAL#<journalId>` | 속성: journalId, identityUserId, type(investment·study), occurredAt, occurredLocalAt, occurredTimeZone, createdAt, updatedAt, revision=0, 유형별 필드. 삭제 표시는 `deletedAt` |
 | 멱등성 기록 | `USER#<owner>` | `IDEM#<operation>#<key>` | 위 "키·항목 설계"와 동일 |
 
 - 두 Put을 TransactWriteItems 한 번으로 쓴다. 두 항목 모두 `attribute_not_exists(pk)` 조건이다. 둘 다 남거나 둘 다 없다.

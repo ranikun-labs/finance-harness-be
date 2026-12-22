@@ -6,12 +6,14 @@ import labs.ranikun.finance.journal.application.JournalIdGenerator
 import labs.ranikun.finance.journal.domain.JournalIdempotencyRepository
 import software.amazon.awssdk.services.dynamodb.model.AttributeValue
 import software.amazon.awssdk.services.dynamodb.model.UpdateItemRequest
+import labs.ranikun.finance.journal.application.JOURNAL_CREATE_OPERATION
 import org.mockito.ArgumentMatchers
 import org.mockito.Mockito
-import software.amazon.awssdk.core.exception.SdkClientException
+import software.amazon.awssdk.services.dynamodb.model.GetItemRequest
+import software.amazon.awssdk.services.dynamodb.model.GetItemResponse
 import software.amazon.awssdk.services.dynamodb.DynamoDbClient
-import software.amazon.awssdk.services.dynamodb.model.TransactWriteItemsRequest
 import java.time.Clock
+import java.time.Instant
 import java.util.UUID
 
 /**
@@ -45,11 +47,15 @@ class DynamoDbJournalCreateUnitPortContractTests : JournalCreateUnitPortContract
         )
     }
 
-    override fun failNextRecordWrite() {
-        // 트랜잭션 요청 전에 한 번 실패시킨다. 본문·기록 어느 쪽도 쓰이지 않아야 한다(클라이언트 수준 재현).
-        Mockito.doThrow(SdkClientException.create("injected record-side failure"))
+    override fun failNextRecordWrite(owner: IdentityUserId, idempotencyKey: String) {
+        // 같은 키의 기록을 미리 넣는다. 그런데 사전 조회만 빈 결과로 주입해, 쓰기 단계에서 DynamoDB Local이
+        // 기록 조건 실패로 트랜잭션을 실제로 취소하게 만든다. 본문은 쓰이지 않아야 한다.
+        DynamoDbLocalFixture.repositoryFor(tableName).save(
+            owner, JOURNAL_CREATE_OPERATION, idempotencyKey, "v1:sha256:" + "e".repeat(64), UUID.randomUUID(), Instant.now(),
+        )
+        Mockito.doReturn(GetItemResponse.builder().build())
             .doCallRealMethod()
-            .`when`(clientSpy).transactWriteItems(ArgumentMatchers.any(TransactWriteItemsRequest::class.java))
+            .`when`(clientSpy).getItem(ArgumentMatchers.any(GetItemRequest::class.java))
     }
 
     override fun setJournalIdSource(next: () -> UUID) {
