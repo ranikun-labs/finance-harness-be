@@ -122,18 +122,8 @@ class DynamoDbJournalIdempotencyRepositoryAdapter(
     )
 
     /** SDK 예외는 원인을 붙이지 않고 오류 코드만 남긴다. 키·항목 값이 메시지에 섞이지 않게 하기 위해서다. */
-    private fun translate(operationName: String, exception: SdkException): DataAccessException {
-        val code = (exception as? AwsServiceException)?.awsErrorDetails()?.errorCode() ?: "SDK_CLIENT"
-        val message = "Journal idempotency DynamoDB $operationName failed (code=$code)."
-        val throttled = exception is ProvisionedThroughputExceededException ||
-            code in THROTTLING_CODES ||
-            (exception as? AwsServiceException)?.isThrottlingException == true
-        return if (throttled) {
-            TransientDataAccessResourceException(message)
-        } else {
-            DataAccessResourceFailureException(message)
-        }
-    }
+    private fun translate(operationName: String, exception: SdkException): DataAccessException =
+        translateDynamoDbFailure(operationName, exception)
 
     private fun stringAttribute(item: Map<String, AttributeValue>, name: String): String =
         item[name]?.s() ?: throw IllegalStateException("Journal idempotency item is missing $name.")
@@ -150,9 +140,7 @@ class DynamoDbJournalIdempotencyRepositoryAdapter(
         const val ATTR_JOURNAL_ID = "journalId"
         const val ATTR_CREATED_AT = "createdAt"
 
-        private val THROTTLING_CODES = setOf("ThrottlingException", "ProvisionedThroughputExceededException", "RequestLimitExceeded")
-
-        private val CREATED_AT_FORMAT: DateTimeFormatter =
+        internal val CREATED_AT_FORMAT: DateTimeFormatter =
             DateTimeFormatter.ofPattern("uuuu-MM-dd'T'HH:mm:ss.SSSSSS'Z'").withZone(ZoneOffset.UTC)
 
         /**
@@ -164,6 +152,22 @@ class DynamoDbJournalIdempotencyRepositoryAdapter(
         internal fun sortKey(operation: String, idempotencyKey: String): String =
             "IDEM#${escape(operation)}#${escape(idempotencyKey)}"
 
-        private fun escape(value: String): String = value.replace("%", "%25").replace("#", "%23")
+        internal fun escape(value: String): String = value.replace("%", "%25").replace("#", "%23")
     }
 }
+
+/** 두 DynamoDB 생성 경로가 같은 오류 분류를 쓰도록 한 곳에 둔다(원인 예외 없음, 오류 코드만). */
+internal fun translateDynamoDbFailure(operationName: String, exception: SdkException): DataAccessException {
+    val code = (exception as? AwsServiceException)?.awsErrorDetails()?.errorCode() ?: "SDK_CLIENT"
+    val message = "Journal idempotency DynamoDB $operationName failed (code=$code)."
+    val throttled = exception is ProvisionedThroughputExceededException ||
+        code in THROTTLING_CODES ||
+        (exception as? AwsServiceException)?.isThrottlingException == true
+    return if (throttled) {
+        TransientDataAccessResourceException(message)
+    } else {
+        DataAccessResourceFailureException(message)
+    }
+}
+
+private val THROTTLING_CODES = setOf("ThrottlingException", "ProvisionedThroughputExceededException", "RequestLimitExceeded")
