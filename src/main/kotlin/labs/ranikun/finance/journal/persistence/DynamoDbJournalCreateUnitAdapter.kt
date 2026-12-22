@@ -11,6 +11,7 @@ import labs.ranikun.finance.journal.application.JournalIdGenerator
 import labs.ranikun.finance.journal.application.JournalNotFoundException
 import labs.ranikun.finance.journal.domain.JournalIdempotencyRecord
 import labs.ranikun.finance.journal.domain.JournalType
+import org.slf4j.LoggerFactory
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty
 import org.springframework.dao.DataAccessResourceFailureException
 import org.springframework.dao.TransientDataAccessResourceException
@@ -70,6 +71,7 @@ class DynamoDbJournalCreateUnitAdapter(
     private val properties: JournalIdempotencyDynamoDbProperties,
     private val journalIdGenerator: JournalIdGenerator,
     private val clock: Clock,
+    private val metrics: DynamoDbJournalMetrics = DynamoDbJournalMetrics.none(),
 ) : JournalCreateUnitPort {
 
     override fun create(request: JournalCreateUnitRequest): JournalCreateUnitResult {
@@ -149,6 +151,9 @@ class DynamoDbJournalCreateUnitAdapter(
         }
         if (item.isNullOrEmpty()) {
             // 없는 저널이거나 남의 저널이다. 세 항목은 한 트랜잭션으로만 쓰이므로 재생 경로에서는 정상적으로 일어나지 않는다.
+            // 응답은 404 그대로 두고 자료 불일치를 고정 코드로만 드러낸다. 식별자는 남기지 않는다.
+            LOGGER.error("journal_idempotency_orphan")
+            metrics.idempotencyOrphanFound()
             throw JournalNotFoundException()
         }
         if (item.containsKey(ATTR_DELETED_AT)) {
@@ -235,6 +240,8 @@ class DynamoDbJournalCreateUnitAdapter(
     private fun s(value: String): AttributeValue = AttributeValue.builder().s(value).build()
 
     companion object {
+        private val LOGGER = LoggerFactory.getLogger(DynamoDbJournalCreateUnitAdapter::class.java)
+
         const val ATTR_JOURNAL_ID = "journalId"
         const val ATTR_IDENTITY_USER_ID = "identityUserId"
         const val ATTR_TYPE = "type"

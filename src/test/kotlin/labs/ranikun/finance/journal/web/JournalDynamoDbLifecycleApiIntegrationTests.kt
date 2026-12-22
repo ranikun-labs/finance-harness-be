@@ -1,5 +1,6 @@
 package labs.ranikun.finance.journal.web
 
+import io.micrometer.core.instrument.MeterRegistry
 import labs.ranikun.finance.identity.application.CurrentUserPort
 import labs.ranikun.finance.identity.application.IdentityUserId
 import labs.ranikun.finance.journal.persistence.DynamoDbLocalFixture
@@ -27,6 +28,8 @@ import org.springframework.test.web.servlet.request.MockMvcRequestBuilders.patch
 import org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post
 import org.springframework.transaction.TransactionManager
 import software.amazon.awssdk.services.dynamodb.DynamoDbClient
+import software.amazon.awssdk.services.dynamodb.model.AttributeValue
+import software.amazon.awssdk.services.dynamodb.model.DeleteItemRequest
 import tools.jackson.databind.JsonNode
 import tools.jackson.databind.json.JsonMapper
 import java.net.URI
@@ -170,6 +173,22 @@ class JournalDynamoDbLifecycleApiIntegrationTests {
         assertThat(send(append(path, "r-1", 0), owner).status).isEqualTo(404)
         assertThat(send(transition(id, "restore", 2), owner).status).isEqualTo(200)
         assertThat(json(send(get(path), owner))).isEqualTo(page)
+    }
+
+    /** 멱등 기록만 남고 본문이 사라진 자료 불일치. 응답은 다른 없는 저널과 같고, 로그와 지표로만 드러난다. */
+    @Test
+    fun replayWithoutBodyStaysNotFoundAndIsCounted() {
+        val owner = "owner-orphan"
+        val id = json(send(create("orphan"), owner)).get("journalId").asString()
+        val key = mapOf("pk" to "USER#$owner", "sk" to "JOURNAL#$id").mapValues { AttributeValue.builder().s(it.value).build() }
+        val table = context.environment.getRequiredProperty("finance.journal.idempotency.dynamodb.table-name")
+        DynamoDbLocalFixture.clientForTest().deleteItem(DeleteItemRequest.builder().tableName(table).key(key).build())
+        val orphans = context.getBean(MeterRegistry::class.java).get("ranikun.journal.idempotency.orphans").counter()
+        assertThat(orphans.count()).isZero()
+
+        assertProblem(send(create("orphan"), owner), 404, "journal_not_found")
+
+        assertThat(orphans.count()).isEqualTo(1.0)
     }
 
     private fun assertProblem(response: MockHttpServletResponse, status: Int, code: String) {

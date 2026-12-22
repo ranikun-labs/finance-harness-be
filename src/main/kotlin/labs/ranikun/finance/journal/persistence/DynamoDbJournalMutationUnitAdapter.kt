@@ -63,13 +63,14 @@ class DynamoDbJournalMutationUnitAdapter(
     private val client: DynamoDbClient,
     private val properties: JournalIdempotencyDynamoDbProperties,
     private val clock: Clock,
+    private val metrics: DynamoDbJournalMetrics = DynamoDbJournalMetrics.none(),
 ) : JournalMutationUnitPort {
 
     override fun edit(request: JournalEditUnitRequest): JournalEditUnitResult =
-        untilSettled("edit") { tryEdit(request) }
+        DynamoDbConflictRetry.untilSettled(SUBJECT, "edit", metrics) { tryEdit(request) }
 
     override fun transition(request: JournalTransitionUnitRequest): JournalTransitionUnitResult =
-        untilSettled("transition") { tryTransition(request) }
+        DynamoDbConflictRetry.untilSettled(SUBJECT, "transition", metrics) { tryTransition(request) }
 
     private fun tryEdit(request: JournalEditUnitRequest): JournalEditUnitResult? {
         val body = findBody(request.owner, request.journalId, "edit")
@@ -127,15 +128,6 @@ class DynamoDbJournalMutationUnitAdapter(
             )
         }
         return if (committed) JournalTransitionUnitResult.Applied(current + 1) else null
-    }
-
-    /** [attempt]가 null이면 다른 쓰기에 졌다는 뜻이다. 다시 읽어 판정하고, 계속 지면 일시 실패로 끝낸다. */
-    private fun <T : Any> untilSettled(operationName: String, attempt: () -> T?): T {
-        for (round in 1..DynamoDbConflictRetry.MAX_ATTEMPTS) {
-            attempt()?.let { return it }
-            DynamoDbConflictRetry.pauseAfter(round)
-        }
-        throw TransientDataAccessResourceException("$SUBJECT DynamoDB $operationName kept conflicting with other writes.")
     }
 
     private fun findBody(owner: IdentityUserId, journalId: UUID, operationName: String): Map<String, AttributeValue>? {

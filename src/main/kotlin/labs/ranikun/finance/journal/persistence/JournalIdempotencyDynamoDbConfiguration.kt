@@ -1,5 +1,7 @@
 package labs.ranikun.finance.journal.persistence
 
+import io.micrometer.core.instrument.MeterRegistry
+import org.springframework.beans.factory.ObjectProvider
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty
 import org.springframework.boot.context.properties.ConfigurationProperties
 import org.springframework.boot.context.properties.EnableConfigurationProperties
@@ -42,9 +44,15 @@ class JournalIdempotencyDynamoDbConfiguration(
         }
     }
 
+    /** 이 모드에서만 등록되므로 PostgreSQL 모드에는 DynamoDB 지표가 없다. */
+    @Bean
+    fun dynamoDbJournalMetrics(registry: ObjectProvider<MeterRegistry>): DynamoDbJournalMetrics =
+        registry.ifAvailable?.let(::DynamoDbJournalMetrics) ?: DynamoDbJournalMetrics.none()
+
     @Bean(destroyMethod = "close")
-    fun journalIdempotencyDynamoDbClient(): DynamoDbClient {
+    fun journalIdempotencyDynamoDbClient(metrics: DynamoDbJournalMetrics): DynamoDbClient {
         val builder = DynamoDbClient.builder().region(Region.of(properties.region))
+            .overrideConfiguration { it.addExecutionInterceptor(metrics) }
         if (properties.endpoint.isNotBlank()) {
             // 로컬 DynamoDB Local 전용. 실제 AWS에는 기본 엔드포인트를 쓴다.
             builder.endpointOverride(URI.create(properties.endpoint))
