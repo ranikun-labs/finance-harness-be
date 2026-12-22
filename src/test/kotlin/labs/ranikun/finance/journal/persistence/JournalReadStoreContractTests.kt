@@ -24,6 +24,9 @@ abstract class JournalReadStoreContractTests {
 
     protected abstract fun softDelete(id: UUID)
 
+    /** 삭제한 Journal을 실제 복구 경로로 되돌린다. */
+    protected abstract fun restore(id: UUID)
+
     private val a = IdentityUserId("contract-user-a")
     private val b = IdentityUserId("contract-user-b")
     private val t0 = Instant.parse("2026-08-12T05:30:00Z")
@@ -166,6 +169,27 @@ abstract class JournalReadStoreContractTests {
         val rows = store.findList(a, null, 2).map { it.journalId }
 
         assertThat(rows).containsExactly(id(75), id(76))
+    }
+
+    @Test
+    fun restoredJournalsReturnToTheirOriginalPlaceAcrossPages() {
+        (90..95).forEach { seedInvestment("contract-user-a", id(it), t0.plusSeconds((it / 2).toLong())) }
+        listOf(91, 92, 94).forEach { softDelete(id(it)) }
+        listOf(92, 91).forEach { restore(id(it)) }
+
+        val walked = mutableListOf<UUID>()
+        var cursor: JournalCursor? = null
+        while (true) {
+            val page = store.findList(a, cursor, 2)
+            if (page.isEmpty()) break
+            walked += page.map { it.journalId }
+            cursor = JournalCursor(1, page.last().occurredAtUtc, page.last().journalId)
+            check(walked.size <= MAX_WALK_PAGES) { "list walk did not finish" }
+        }
+
+        assertThat(walked).containsExactly(id(95), id(93), id(92), id(91), id(90))
+        assertThat(store.findDetail(a, id(91))).isNotNull
+        assertThat(store.findDetail(a, id(94))).isNull()
     }
 
     @Test

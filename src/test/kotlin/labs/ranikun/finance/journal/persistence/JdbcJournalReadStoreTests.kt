@@ -1,7 +1,12 @@
 package labs.ranikun.finance.journal.persistence
 
 import labs.ranikun.finance.TestcontainersConfiguration
+import labs.ranikun.finance.identity.application.IdentityUserId
+import labs.ranikun.finance.journal.application.JournalLifecycleTarget
+import labs.ranikun.finance.journal.application.JournalMutationUnitPort
 import labs.ranikun.finance.journal.application.JournalReadStore
+import labs.ranikun.finance.journal.application.JournalTransitionUnitRequest
+import labs.ranikun.finance.journal.application.JournalTransitionUnitResult
 import org.junit.jupiter.api.BeforeEach
 import org.springframework.beans.factory.annotation.Autowired
 import org.springframework.boot.test.context.SpringBootTest
@@ -24,6 +29,9 @@ class JdbcJournalReadStoreTests : JournalReadStoreContractTests() {
 
     @Autowired
     lateinit var jdbcTemplate: JdbcTemplate
+
+    @Autowired
+    lateinit var mutationUnitPort: JournalMutationUnitPort
 
     @BeforeEach
     fun clearRows() {
@@ -76,5 +84,14 @@ class JdbcJournalReadStoreTests : JournalReadStoreContractTests() {
 
     override fun softDelete(id: UUID) {
         jdbcTemplate.update("UPDATE journals SET deleted_at = now() WHERE id = ?", id)
+    }
+
+    override fun restore(id: UUID) {
+        val row = jdbcTemplate.queryForMap("SELECT identity_user_id, revision FROM journals WHERE id = ?", id)
+        val revision = row["revision"] as Long
+        val request = JournalTransitionUnitRequest(
+            IdentityUserId(row["identity_user_id"] as String), id, revision, JournalLifecycleTarget.ACTIVE,
+        )
+        check(mutationUnitPort.transition(request) == JournalTransitionUnitResult.Applied(revision + 1)) { "restore failed" }
     }
 }

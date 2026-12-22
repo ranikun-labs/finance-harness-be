@@ -41,7 +41,7 @@ const val JOURNAL_CREATE_UNIT_DYNAMODB_ENABLED = "enabled"
  *   (INVESTMENT: assetName, action, reasoning, emotion?; STUDY: title, keyContent, openQuestions[L]).
  *   type은 [JournalType.wireValue], 시각은 DynamoDB 쪽 고정 자릿수 문자열(마이크로초, UTC)로 쓴다.
  *   journalId 유일성은 소유자(파티션) 범위 안에서만 보장된다. 파티션이 다르면 같은 id가 공존할 수 있다.
- *   삭제 표시는 `deletedAt` 속성이다. 이 PR에서는 삭제를 쓰지 않는다.
+ *   삭제 표시는 `deletedAt` 속성이다. 삭제와 복구는 [DynamoDbJournalMutationUnitAdapter]가 쓴다.
  * - 멱등성 기록: [DynamoDbJournalIdempotencyRepositoryAdapter]와 같은 키·속성.
  *
  * 트랜잭션 조건: 세 Put(본문·기록·목록) 모두 `attribute_not_exists(pk)`. 둘 중 하나라도 실패하면 아무것도 쓰이지 않는다.
@@ -59,9 +59,9 @@ const val JOURNAL_CREATE_UNIT_DYNAMODB_ENABLED = "enabled"
  * 민감 필드: reasoning·keyContent·openQuestions는 평문으로 저장한다. PostgreSQL 기존 저장 수준과 같고,
  * 암호화는 이번 범위 밖이다(RPL-424 별도 설계).
  *
- * 수정·삭제·회고와 삭제 목록은 아직 PostgreSQL을 읽는다(조회는 별도 스위치). 따라서 이 어댑터는 명시 플래그가 켜졌을 때만 등록되며,
+ * 회고는 아직 PostgreSQL에만 있다(조회와 수정·삭제·복구는 각각 별도 스위치). 따라서 이 어댑터는 명시 플래그가 켜졌을 때만 등록되며,
  * 기본값은 꺼짐이다. 동시 패자 복구([labs.ranikun.finance.journal.application.JournalIdempotencyRecovery])는
- * [requireActiveForReplay]로 이 저장소를 확인한다. 위 경로들이 전환되기 전에는 운영·DEV에서 켜지 않는다.
+ * [requireActiveForReplay]로 이 저장소를 확인한다. 회고가 전환되기 전에는 운영·DEV에서 켜지 않는다.
  * `store=dynamodb`와 함께 쓰여야 하며, DynamoDbClient 빈이 없으면 기동이 실패한다(fail-fast).
  */
 @Component
@@ -87,7 +87,7 @@ class DynamoDbJournalCreateUnitAdapter(
         val journalId = journalIdGenerator.generate()
         val now = Instant.now(clock).truncatedTo(ChronoUnit.MICROS)
         val journalItem = journalItem(owner, journalId, request.command, now)
-        val listItem = listItem(owner, journalId, request.command)
+        val listItem = listItem(owner, request.command.occurredAt.occurredAt, journalId, request.command.typeWireValue())
         val idempotencyItem = idemKeyOf(owner, request.idempotencyKey) + mapOf(
             DynamoDbJournalIdempotencyRepositoryAdapter.ATTR_IDENTITY_USER_ID to s(owner.value),
             DynamoDbJournalIdempotencyRepositoryAdapter.ATTR_OPERATION to s(JOURNAL_CREATE_OPERATION),
@@ -189,19 +189,6 @@ class DynamoDbJournalCreateUnitAdapter(
         .expressionAttributeNames(mapOf("#pk" to DynamoDbJournalIdempotencyRepositoryAdapter.ATTR_PK))
         .build()
 
-    /**
-     * 목록 항목: 같은 소유자 파티션의 `OCC#<발생 시각 고정 자릿수>#<id>`. 기본 키 Query를 역순으로 읽으면 최신순이 된다.
-     * 생성 트랜잭션에 함께 쓰므로 본문·기록과 같이 성공하거나 같이 취소된다. 본문이 정본이며 목록 항목은 색인이다.
-     */
-    private fun listItem(
-        owner: IdentityUserId,
-        journalId: UUID,
-        command: JournalCreateCommand,
-    ): Map<String, AttributeValue> = listKey(owner, command.occurredAt.occurredAt, journalId) + mapOf(
-        ATTR_JOURNAL_ID to s(journalId.toString()),
-        ATTR_TYPE to s(command.typeWireValue()),
-    )
-
     private fun JournalCreateCommand.typeWireValue(): String = when (this) {
         is JournalCreateCommand.Investment -> JournalType.INVESTMENT.wireValue
         is JournalCreateCommand.Study -> JournalType.STUDY.wireValue
@@ -268,9 +255,9 @@ class DynamoDbJournalCreateUnitAdapter(
         private const val BODY_INDEX = 0
         private const val RECORD_INDEX = 1
         private const val LIST_INDEX = 2
-        private const val CONDITIONAL_CHECK_FAILED = "ConditionalCheckFailed"
-        private const val TRANSACTION_CONFLICT = "TransactionConflict"
-        private val THROTTLING_REASONS = setOf("ThrottlingError", "ProvisionedThroughputExceeded")
+        internal const val CONDITIONAL_CHECK_FAILED = "ConditionalCheckFailed"
+        internal const val TRANSACTION_CONFLICT = "TransactionConflict"
+        internal val THROTTLING_REASONS = setOf("ThrottlingError", "ProvisionedThroughputExceeded")
         private const val MESSAGE_THROTTLED = "Journal create DynamoDB transaction was throttled."
         private const val MESSAGE_TRANSIENT_CONFLICT = "Journal create DynamoDB transaction conflicted with another write."
 
@@ -289,6 +276,20 @@ class DynamoDbJournalCreateUnitAdapter(
                 .s(DynamoDbJournalIdempotencyRepositoryAdapter.partitionKey(owner.value)).build(),
             DynamoDbJournalIdempotencyRepositoryAdapter.ATTR_SK to AttributeValue.builder()
                 .s("OCC#" + JournalTimeKey.ofInstant(occurredAt) + "#" + journalId).build(),
+        )
+
+        /**
+         * 목록 항목: 같은 소유자 파티션의 `OCC#<발생 시각 고정 자릿수>#<id>`. 기본 키 Query를 역순으로 읽으면 최신순이 된다.
+         * 생성과 복구가 본문과 같은 트랜잭션으로 쓴다. 본문이 정본이며 목록 항목은 색인이다.
+         */
+        internal fun listItem(
+            owner: IdentityUserId,
+            occurredAt: Instant,
+            journalId: UUID,
+            type: String,
+        ): Map<String, AttributeValue> = listKey(owner, occurredAt, journalId) + mapOf(
+            ATTR_JOURNAL_ID to AttributeValue.builder().s(journalId.toString()).build(),
+            ATTR_TYPE to AttributeValue.builder().s(type).build(),
         )
 
         internal fun journalKey(owner: IdentityUserId, journalId: UUID): Map<String, AttributeValue> = mapOf(

@@ -3,6 +3,7 @@ package labs.ranikun.finance.journal.persistence
 import labs.ranikun.finance.identity.application.IdentityUserId
 import labs.ranikun.finance.journal.application.JournalDeletedListPort
 import labs.ranikun.finance.journal.application.JournalDeletedRecord
+import java.time.Instant
 import java.util.UUID
 
 /** 메모리 구현에서 공통 계약 시험을 돌린다. 계약이 SQL에 의존하지 않음을 Docker 없이 확인한다. */
@@ -19,6 +20,9 @@ class InMemoryJournalDeletedListPortContractTests : JournalDeletedListPortContra
     override fun seedActive(owner: IdentityUserId, journalId: UUID) = fake.putActive(owner, journalId)
 
     override fun restore(owner: IdentityUserId, record: JournalDeletedRecord) = fake.putActive(owner, record.journalId)
+
+    override fun delete(owner: IdentityUserId, journalId: UUID, expectedRevision: Long) =
+        fake.put(owner, JournalDeletedRecord(journalId, "study", expectedRevision + 1, Instant.now()))
 }
 
 /** 시험용 메모리 구현. 활성 저널은 삭제 정보 없이 보관한다. */

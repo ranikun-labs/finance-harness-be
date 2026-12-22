@@ -1,0 +1,150 @@
+package labs.ranikun.finance.journal.web
+
+import labs.ranikun.finance.TestcontainersConfiguration
+import labs.ranikun.finance.identity.application.CurrentUserPort
+import labs.ranikun.finance.identity.application.IdentityUserId
+import labs.ranikun.finance.journal.persistence.DynamoDbLocalFixture
+import org.assertj.core.api.Assertions.assertThat
+import org.junit.jupiter.api.Test
+import org.springframework.beans.factory.annotation.Autowired
+import org.springframework.boot.test.context.SpringBootTest
+import org.springframework.boot.test.context.TestConfiguration
+import org.springframework.boot.webmvc.test.autoconfigure.AutoConfigureMockMvc
+import org.springframework.context.annotation.Bean
+import org.springframework.context.annotation.Import
+import org.springframework.context.annotation.Primary
+import org.springframework.http.MediaType
+import org.springframework.jdbc.core.JdbcTemplate
+import org.springframework.mock.web.MockHttpServletResponse
+import org.springframework.test.context.ActiveProfiles
+import org.springframework.test.context.DynamicPropertyRegistry
+import org.springframework.test.context.DynamicPropertySource
+import org.springframework.test.web.servlet.MockMvc
+import org.springframework.test.web.servlet.request.MockHttpServletRequestBuilder
+import org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get
+import org.springframework.test.web.servlet.request.MockMvcRequestBuilders.patch
+import org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post
+import software.amazon.awssdk.services.dynamodb.DynamoDbClient
+import tools.jackson.databind.JsonNode
+import tools.jackson.databind.json.JsonMapper
+
+/**
+ * 저널 DynamoDB 스위치를 모두 켜고 HTTP로 생성·수정·삭제·삭제 목록·복구를 돌린다(DynamoDB Local).
+ * 상태 코드와 응답 모양이 PostgreSQL일 때([labs.ranikun.finance.journal.JournalLifecycleIntegrationTests])와 같고,
+ * 사용자 확인은 시험용 포트로 바꾼다. DynamoDB 저장소는 local·test 외의 프로필이 섞이면 기동을 거부하기 때문이다.
+ * PostgreSQL 저널 표에는 아무것도 쓰이지 않는지 확인한다.
+ */
+@AutoConfigureMockMvc
+@SpringBootTest(
+    properties = [
+        "finance.journal.idempotency.store=dynamodb",
+        "finance.journal.create-unit.dynamodb.enabled=true",
+        "finance.journal.read-store.dynamodb.enabled=true",
+        "finance.journal.mutation.dynamodb.enabled=true",
+        "finance.journal.idempotency.dynamodb.region=us-east-1",
+        "finance.journal.idempotency.dynamodb.endpoint=http://127.0.0.1:1",
+    ],
+)
+@Import(TestcontainersConfiguration::class, JournalDynamoDbLifecycleApiIntegrationTests.LocalClientConfiguration::class)
+@ActiveProfiles("test")
+class JournalDynamoDbLifecycleApiIntegrationTests {
+
+    @Autowired
+    lateinit var mvc: MockMvc
+
+    @Autowired
+    lateinit var jdbc: JdbcTemplate
+
+    @Autowired
+    lateinit var currentUser: SwitchableUser
+
+    private val mapper = JsonMapper.builder().build()
+
+    @Test
+    fun editDeleteListAndRestoreKeepTheApiContractWithoutPostgresRows() {
+        val rowsBefore = jdbc.queryForObject("SELECT count(*) FROM journals", Long::class.java)
+        val created = send(create())
+        assertThat(created.status).isEqualTo(201)
+        val id = json(created).get("journalId").asString()
+
+        assertThat(send(edit(id, 0)).status).isEqualTo(200)
+        assertThat(send(edit(id, 0)).status).isEqualTo(409)
+        assertThat(json(send(get("/finance/journals/$id"))).get("title").asString()).isEqualTo("edited")
+
+        repeat(2) {
+            val deleted = send(transition(id, "delete", 1))
+            assertThat(deleted.status).isEqualTo(200)
+            assertThat(json(deleted)).isEqualTo(mapper.readTree("""{"journalId":"$id","revision":2,"state":"deleted"}"""))
+        }
+        assertThat(send(get("/finance/journals/$id")).status).isEqualTo(404)
+        assertThat(send(edit(id, 2)).status).isEqualTo(404)
+        assertThat(json(send(get("/finance/journals"))).get("items").size()).isZero()
+        assertThat(send(create()).status).isEqualTo(410)
+
+        val deletedList = json(send(get("/finance/journals/deleted")))
+        assertThat(deletedList.get("hasMore").asBoolean()).isFalse()
+        val item = deletedList.get("items").single()
+        assertThat(item.propertyNames()).containsExactlyInAnyOrder("journalId", "type", "revision", "deletedAt")
+        assertThat(item.get("journalId").asString()).isEqualTo(id)
+        assertThat(item.get("revision").asLong()).isEqualTo(2)
+
+        // 남의 저널은 없는 저널과 같은 응답이고 삭제 목록에도 보이지 않는다.
+        assertThat(send(transition(id, "restore", 2), "owner-b").status).isEqualTo(404)
+        assertThat(json(send(get("/finance/journals/deleted"), "owner-b")).get("items").size()).isZero()
+
+        repeat(2) { assertThat(send(transition(id, "restore", 2)).status).isEqualTo(200) }
+        assertThat(send(transition(id, "delete", 1)).status).isEqualTo(409)
+        assertThat(json(send(get("/finance/journals/$id"))).get("revision").asLong()).isEqualTo(3)
+        assertThat(json(send(get("/finance/journals"))).get("items").single().get("journalId").asString()).isEqualTo(id)
+        assertThat(json(send(get("/finance/journals/deleted"))).get("items").size()).isZero()
+        assertThat(json(send(create())).get("journalId").asString()).isEqualTo(id)
+
+        assertThat(jdbc.queryForObject("SELECT count(*) FROM journals", Long::class.java)).isEqualTo(rowsBefore)
+    }
+
+    private fun create() = post("/finance/journals").header("Idempotency-Key", "dynamo-life").contentType(MediaType.APPLICATION_JSON)
+        .content(
+            """{"type":"study","title":"t","keyContent":"k","openQuestions":["q"],"occurredAt":"2026-08-12T14:30","timeZone":"Asia/Seoul"}""",
+        )
+
+    private fun edit(id: String, revision: Long) = patch("/finance/journals/$id").contentType(MediaType.APPLICATION_JSON)
+        .content("""{"expectedRevision":$revision,"fields":{"title":"edited","keyContent":"k","openQuestions":[]}}""")
+
+    private fun transition(id: String, action: String, revision: Long) = post("/finance/journals/$id/$action")
+        .contentType(MediaType.APPLICATION_JSON).content("""{"expectedRevision":$revision}""")
+
+    private fun send(request: MockHttpServletRequestBuilder, who: String = "owner-a"): MockHttpServletResponse {
+        currentUser.id = who
+        return mvc.perform(request).andReturn().response
+    }
+
+    private fun json(response: MockHttpServletResponse): JsonNode = mapper.readTree(response.contentAsString)
+
+    /** 자격 증명을 찾지 않도록 DynamoDB Local 클라이언트를 우선 쓴다. 다른 시험과 함께 쓰는 객체라 컨텍스트가 닫지 않게 한다. */
+    @TestConfiguration
+    class LocalClientConfiguration {
+        @Bean(destroyMethod = "")
+        @Primary
+        fun dynamoDbLocalClient(): DynamoDbClient = DynamoDbLocalFixture.clientForTest()
+
+        @Bean
+        @Primary
+        fun switchableUser(): SwitchableUser = SwitchableUser()
+    }
+
+    class SwitchableUser : CurrentUserPort {
+        @Volatile
+        var id: String = "owner-a"
+
+        override fun currentUserId(): IdentityUserId = IdentityUserId(id)
+    }
+
+    companion object {
+        @JvmStatic
+        @DynamicPropertySource
+        fun tableName(registry: DynamicPropertyRegistry) {
+            val name by lazy { DynamoDbLocalFixture.newTableName() }
+            registry.add("finance.journal.idempotency.dynamodb.table-name") { name }
+        }
+    }
+}

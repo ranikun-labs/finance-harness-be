@@ -4,7 +4,10 @@ import labs.ranikun.finance.identity.application.IdentityUserId
 import labs.ranikun.finance.journal.application.JournalCreateCommand
 import labs.ranikun.finance.journal.application.JournalCreateUnitRequest
 import labs.ranikun.finance.journal.application.JournalIdGenerator
+import labs.ranikun.finance.journal.application.JournalLifecycleTarget
 import labs.ranikun.finance.journal.application.JournalReadStore
+import labs.ranikun.finance.journal.application.JournalTransitionUnitRequest
+import labs.ranikun.finance.journal.application.JournalTransitionUnitResult
 import labs.ranikun.finance.journal.application.ResolvedJournalTime
 import labs.ranikun.finance.journal.domain.JournalAction
 import org.junit.jupiter.api.BeforeEach
@@ -19,17 +22,25 @@ import java.time.LocalDateTime
 import java.time.ZoneId
 import java.util.UUID
 
+/** 삭제도 실제 변경 어댑터로 해서, 활성 목록 항목이 사라진 상태에서 같은 조회 계약을 돌린다. */
+class DynamoDbJournalReadStoreAfterMutationContractTests : DynamoDbJournalReadStoreContractTests() {
+
+    override fun softDelete(id: UUID) = transition(id, JournalLifecycleTarget.DELETED)
+}
+
 /**
  * DynamoDB Local(Testcontainers)에서 [JournalReadStoreContractTests]를 돌린다. Docker가 없으면 시험이 실패한다.
- * 시드는 실제 생성 어댑터로 저장해 "생성 직후 목록 노출"도 같은 경로로 확인한다. 삭제는 본문에 deletedAt을 직접 쓴다.
+ * 시드는 실제 생성 어댑터로 저장해 "생성 직후 목록 노출"도 같은 경로로 확인한다.
+ * 삭제는 본문에 deletedAt만 직접 쓴다. 활성 목록 항목이 남아 있는 기존 형식이며, 조회와 복구가 이를 견디는지 본다.
  */
-class DynamoDbJournalReadStoreContractTests : JournalReadStoreContractTests() {
+open class DynamoDbJournalReadStoreContractTests : JournalReadStoreContractTests() {
 
     private lateinit var tableName: String
     private lateinit var client: DynamoDbClient
     private lateinit var properties: JournalIdempotencyDynamoDbProperties
     private lateinit var createAdapter: DynamoDbJournalCreateUnitAdapter
     private lateinit var readStore: DynamoDbJournalReadStore
+    private lateinit var mutations: DynamoDbJournalMutationUnitAdapter
     private val owners = HashMap<UUID, String>()
     private var nextId: UUID = UUID.randomUUID()
 
@@ -54,6 +65,7 @@ class DynamoDbJournalReadStoreContractTests : JournalReadStoreContractTests() {
                 .withProperty("finance.journal.create-unit.dynamodb.enabled", "true"),
             maxUnprocessedRetries = 3,
         )
+        mutations = DynamoDbJournalMutationUnitAdapter(client, properties, dynamoDbJournalEnvironment(), Clock.systemUTC())
         owners.clear()
     }
 
@@ -75,6 +87,17 @@ class DynamoDbJournalReadStoreContractTests : JournalReadStoreContractTests() {
                 .expressionAttributeValues(mapOf(":d" to AttributeValue.builder().s("2026-08-12T06:00:00.000000Z").build()))
                 .build(),
         )
+    }
+
+    override fun restore(id: UUID) = transition(id, JournalLifecycleTarget.ACTIVE)
+
+    protected fun transition(id: UUID, target: JournalLifecycleTarget) {
+        val owner = IdentityUserId(owners.getValue(id))
+        val key = DynamoDbJournalCreateUnitAdapter.journalKey(owner, id)
+        val revision = DynamoDbLocalFixture.rawItem(tableName, key.getValue("pk").s(), key.getValue("sk").s())
+            .getValue("revision").n().toLong()
+        val result = mutations.transition(JournalTransitionUnitRequest(owner, id, revision, target))
+        check(result == JournalTransitionUnitResult.Applied(revision + 1)) { "transition failed: $result" }
     }
 
     private fun create(owner: String, id: UUID, occurredAt: Instant, command: JournalCreateCommand) {
