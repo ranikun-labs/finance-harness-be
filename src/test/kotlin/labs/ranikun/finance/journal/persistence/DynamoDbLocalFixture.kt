@@ -7,8 +7,10 @@ import software.amazon.awssdk.auth.credentials.StaticCredentialsProvider
 import software.amazon.awssdk.regions.Region
 import software.amazon.awssdk.services.dynamodb.DynamoDbClient
 import software.amazon.awssdk.services.dynamodb.model.AttributeDefinition
+import software.amazon.awssdk.services.dynamodb.model.AttributeValue
 import software.amazon.awssdk.services.dynamodb.model.BillingMode
 import software.amazon.awssdk.services.dynamodb.model.CreateTableRequest
+import software.amazon.awssdk.services.dynamodb.model.GetItemRequest
 import software.amazon.awssdk.services.dynamodb.model.KeySchemaElement
 import software.amazon.awssdk.services.dynamodb.model.KeyType
 import software.amazon.awssdk.services.dynamodb.model.ScalarAttributeType
@@ -41,8 +43,8 @@ object DynamoDbLocalFixture {
             .build()
     }
 
-    /** 테스트마다 새 테이블을 만들고, 그 테이블을 가리키는 어댑터를 돌려준다. */
-    fun newRepository(): DynamoDbJournalIdempotencyRepositoryAdapter {
+    /** 테스트마다 새 테이블을 만들고 이름을 돌려준다. 같은 테이블로 어댑터와 원시 항목 조회를 함께 쓸 때 쓴다. */
+    fun newTableName(): String {
         val tableName = "finance-idem-it-" + UUID.randomUUID().toString().replace("-", "")
         client.createTable(
             CreateTableRequest.builder()
@@ -58,9 +60,26 @@ object DynamoDbLocalFixture {
                 .billingMode(BillingMode.PAY_PER_REQUEST)
                 .build(),
         )
-        return DynamoDbJournalIdempotencyRepositoryAdapter(
+        return tableName
+    }
+
+    /** 이미 만든 테이블을 가리키는 어댑터. */
+    fun repositoryFor(tableName: String): DynamoDbJournalIdempotencyRepositoryAdapter =
+        DynamoDbJournalIdempotencyRepositoryAdapter(
             client,
             JournalIdempotencyDynamoDbProperties(tableName = tableName, region = "us-east-1", endpoint = endpoint),
         )
-    }
+
+    /** 테스트마다 새 테이블을 만들고, 그 테이블을 가리키는 어댑터를 돌려준다. */
+    fun newRepository(): DynamoDbJournalIdempotencyRepositoryAdapter = repositoryFor(newTableName())
+
+    /** 어댑터를 거치지 않고 저장된 원시 항목을 읽는다(속성 값 직접 확인용). 없으면 빈 맵. */
+    fun rawItem(tableName: String, pk: String, sk: String): Map<String, AttributeValue> =
+        client.getItem(
+            GetItemRequest.builder()
+                .tableName(tableName)
+                .key(mapOf("pk" to AttributeValue.builder().s(pk).build(), "sk" to AttributeValue.builder().s(sk).build()))
+                .consistentRead(true)
+                .build(),
+        ).item()
 }

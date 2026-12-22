@@ -16,6 +16,7 @@ import software.amazon.awssdk.services.dynamodb.model.ConditionalCheckFailedExce
 import software.amazon.awssdk.services.dynamodb.model.GetItemRequest
 import software.amazon.awssdk.services.dynamodb.model.PutItemRequest
 import software.amazon.awssdk.services.dynamodb.model.ProvisionedThroughputExceededException
+import software.amazon.awssdk.services.dynamodb.model.ReturnValuesOnConditionCheckFailure
 import java.time.Instant
 import java.time.ZoneOffset
 import java.time.format.DateTimeFormatter
@@ -92,14 +93,27 @@ class DynamoDbJournalIdempotencyRepositoryAdapter(
                     .item(item)
                     .conditionExpression("attribute_not_exists(#pk)")
                     .expressionAttributeNames(mapOf("#pk" to ATTR_PK))
+                    // 응답 유실 재시도: 조건 실패 시 기존 항목을 받아 "이번 요청이 이미 쓴 기록인지" 판정한다.
+                    .returnValuesOnConditionCheckFailure(ReturnValuesOnConditionCheckFailure.ALL_OLD)
                     .build(),
             )
         } catch (exception: ConditionalCheckFailedException) {
+            if (isSameWrite(exception.item(), journalId, requestFingerprint)) {
+                // 앞선 PutItem이 저장됐지만 응답이 유실된 재시도다. 같은 저널·같은 지문이면 성공으로 본다.
+                return
+            }
             // 원인 예외는 붙이지 않는다. SDK 메시지가 항목 내용을 담을 수 있어 로그로 새는 것을 막는다.
             throw JournalIdempotencyNamespaceViolationException()
         } catch (exception: SdkException) {
             throw translate("save", exception)
         }
+    }
+
+    /** 기존 항목이 이번 요청과 같은 journalId·fingerprint를 가진 자기 쓰기인지 본다. 다른 항목이면 중복이다. */
+    private fun isSameWrite(existing: Map<String, AttributeValue>?, journalId: UUID, requestFingerprint: String): Boolean {
+        if (existing.isNullOrEmpty()) return false
+        return existing[ATTR_JOURNAL_ID]?.s() == journalId.toString() &&
+            existing[ATTR_REQUEST_FINGERPRINT]?.s() == requestFingerprint
     }
 
     private fun keyOf(owner: IdentityUserId, operation: String, idempotencyKey: String): Map<String, AttributeValue> = mapOf(
