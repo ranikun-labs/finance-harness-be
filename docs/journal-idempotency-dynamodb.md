@@ -19,7 +19,7 @@ PostgreSQL(JPA)이 기준 구현으로 남고, 두 어댑터는 같은 포트 �
 그래서 `store=dynamodb`에서는 생성 단위 포트 빈이 없어 생성 서비스 기동이 실패한다(fail-fast, 기본 동작).
 - 저널 생성 단위(create unit) 포트: `JournalCreateUnitPort`, JPA 구현(`JpaJournalCreateUnitAdapter`), DynamoDB 구현(`DynamoDbJournalCreateUnitAdapter`)이 있다.
 - DynamoDB 생성 단위 구현은 `finance.journal.create-unit.dynamodb.enabled=true`라는 **별도 명시 플래그** 뒤에만 등록된다. 기본값은 꺼짐이다.
-- 아직 켜면 안 되는 이유: 조회·수정·삭제·회고가 PostgreSQL을 읽는다. 또 동시 패자 복구(`JournalIdempotencyRecovery`)가 PostgreSQL 잠금(`lifecycle`)을 거친다.
+- 아직 켜면 안 되는 이유: 수정·삭제·회고와 삭제 목록이 PostgreSQL을 읽는다(조회는 별도 스위치로 DynamoDB를 고를 수 있다). 또 동시 패자 복구(`JournalIdempotencyRecovery`)가 PostgreSQL 잠금(`lifecycle`)을 거친다.
   DynamoDB로 만든 저널은 PostgreSQL에 없으므로 복구 경로가 404가 된다. 이 두 경로가 DynamoDB로 옮겨지기 전에는 운영·DEV에서 켜지 않는다.
 - 운영·DEV 프로필 허용은 이 PR에 없다. `store=dynamodb`는 여전히 `local`·`test`에서만 기동된다.
 
@@ -29,9 +29,9 @@ PostgreSQL(JPA)이 기준 구현으로 남고, 두 어댑터는 같은 포트 �
 | 저널 본문 | `USER#<owner>` | `JOURNAL#<journalId>` | 속성: journalId, identityUserId, type(investment·study), occurredAt, occurredLocalAt, occurredTimeZone, createdAt, updatedAt, revision=0, 유형별 필드. 삭제 표시는 `deletedAt` |
 | 멱등성 기록 | `USER#<owner>` | `IDEM#<operation>#<key>` | 위 "키·항목 설계"와 동일 |
 
-- 두 Put을 TransactWriteItems 한 번으로 쓴다. 두 항목 모두 `attribute_not_exists(pk)` 조건이다. 둘 다 남거나 둘 다 없다.
+- 세 Put(본문, 멱등성 기록, 목록 항목 `OCC#`)을 TransactWriteItems 한 번으로 쓴다. 세 항목 모두 `attribute_not_exists(pk)` 조건이다. 셋 다 남거나 셋 다 없다.
 - 쓰기 전 같은 키를 ConsistentRead로 조회한다. 지문이 같으면 Replayed, 다르면 Conflict, 본문에 `deletedAt`이 있으면 `JournalDeletedException`이다.
-- 취소 사유 해석(항목 0=본문, 1=기록): 기록 `ConditionalCheckFailed`는 동시 패자이므로 `JournalIdempotencyNamespaceViolationException`이다(서비스가 승자를 복구한다).
+- 취소 사유 해석(항목 0=본문, 1=기록, 2=목록): 기록 `ConditionalCheckFailed`는 동시 패자이므로 `JournalIdempotencyNamespaceViolationException`이다(서비스가 승자를 복구한다).
   본문 `ConditionalCheckFailed`는 journalId 충돌이다(일반 실패). `TransactionConflict`는 승자가 보이면 패자, 아니면 일시 실패다. `ThrottlingError`는 일시 실패다.
 - 항목 크기: 본문 최대는 `JournalConstraints`(reasoning 4000자, keyContent 6000자, 질문 10개×500자)로 약 수십 KB라 400KB 한도 안에 든다.
 - 저장 형식: `type`은 `JournalType.wireValue`(investment·study), `occurredAt`은 UTC 고정 자릿수(마이크로초), `occurredLocalAt`은 로컬 고정 자릿수 문자열이다. 데이터가 없는 지금 통일했다.
@@ -69,4 +69,4 @@ PostgreSQL(JPA)이 기준 구현으로 남고, 두 어댑터는 같은 포트 �
 - 시각은 마이크로초 이하를 버린다. PostgreSQL `timestamptz`의 반올림 규칙과 같은지는 아직 검증하지 않았다.
 
 ## 범위 밖
-Flyway 마이그레이션, 테이블·Terraform 생성, 조회·수정·삭제·회고 변경(모두 PostgreSQL 유지), 데이터 이관, TTL, 운영·DEV 프로필 허용, 패키지 공개는 하지 않는다.
+Flyway 마이그레이션, 테이블·Terraform 생성, 수정·삭제·회고 변경(PostgreSQL 유지, 조회는 별도 스위치), 데이터 이관, TTL, 운영·DEV 프로필 허용, 패키지 공개는 하지 않는다.

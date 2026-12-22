@@ -13,6 +13,14 @@ import software.amazon.awssdk.services.dynamodb.model.GetItemRequest
 import software.amazon.awssdk.services.dynamodb.model.GetItemResponse
 import software.amazon.awssdk.services.dynamodb.DynamoDbClient
 import java.time.Clock
+import java.time.LocalDateTime
+import labs.ranikun.finance.journal.application.JournalCreateCommand
+import labs.ranikun.finance.journal.application.JournalCreateUnitRequest
+import labs.ranikun.finance.journal.application.ResolvedJournalTime
+import labs.ranikun.finance.journal.domain.JournalAction
+import org.assertj.core.api.Assertions.assertThat
+import org.assertj.core.api.Assertions.assertThatThrownBy
+import org.junit.jupiter.api.Test
 import java.time.Instant
 import java.util.UUID
 
@@ -87,4 +95,38 @@ class DynamoDbJournalCreateUnitPortContractTests : JournalCreateUnitPortContract
 
     private fun journalPk(): String =
         DynamoDbJournalIdempotencyRepositoryAdapter.partitionKey(IdentityUserId("tck-user-a").value)
+
+    @Test
+    fun failedRecordWriteLeavesNoListItemEither() {
+        // 기록 쪽 실패 때 목록 항목도 없어야 한다(셋이 함께 취소된다).
+        val owner = IdentityUserId("tck-user-a")
+        val id = UUID.fromString("0190e8f0-8a00-7000-8000-0000000000f1")
+        val occurredAt = Instant.parse("2026-08-12T05:30:00Z")
+        setJournalIdSource { id }
+        failNextRecordWrite(owner, "tck-list-half")
+
+        assertThatThrownBy {
+            adapter.create(
+                JournalCreateUnitRequest(
+                    owner = owner,
+                    idempotencyKey = "tck-list-half",
+                    requestFingerprint = "v1:sha256:" + "a".repeat(64),
+                    command = JournalCreateCommand.Investment(
+                        assetName = "ETF",
+                        action = JournalAction.BUY,
+                        reasoning = "thesis",
+                        emotion = null,
+                        occurredAt = ResolvedJournalTime(
+                            occurredAt = occurredAt,
+                            occurredLocalAt = LocalDateTime.of(2026, 8, 12, 14, 30),
+                            occurredTimeZone = "Asia/Seoul",
+                        ),
+                    ),
+                ),
+            )
+        }.isInstanceOf(RuntimeException::class.java)
+
+        val listKey = DynamoDbJournalCreateUnitAdapter.listKey(owner, occurredAt, id)
+        assertThat(DynamoDbLocalFixture.rawItem(tableName, listKey.getValue("pk").s(), listKey.getValue("sk").s())).isEmpty()
+    }
 }

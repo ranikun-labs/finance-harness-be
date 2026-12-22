@@ -70,11 +70,11 @@ class DynamoDbJournalCreateUnitAdapterMappingTests {
         assertThat(items[0].put().item()["sk"]!!.s()).isEqualTo("JOURNAL#" + journalId)
         // 저장 형식 고정: 유형은 wireValue, 시각은 고정 자릿수 문자열.
         assertThat(items[0].put().item()["type"]!!.s()).isEqualTo("study")
-        assertThat(items[0].put().item()["occurredAt"]!!.s()).isEqualTo("2026-08-12T05:30:00.000000Z")
-        assertThat(items[0].put().item()["occurredLocalAt"]!!.s()).isEqualTo("2026-08-12T14:30:00.000000")
+        assertThat(items[0].put().item()["occurredAt"]!!.s()).isEqualTo("10001786512600000000")
+        assertThat(items[0].put().item()["occurredLocalAt"]!!.s()).isEqualTo("10001786545000000000")
         assertThat(items[1].put().item()["sk"]!!.s()).startsWith("IDEM#journal.create.v1#")
         // 목록 항목: 같은 파티션, 발생 시각 고정 자릿수 키, type은 wireValue.
-        assertThat(items[2].put().item()["sk"]!!.s()).isEqualTo("OCC#2026-08-12T05:30:00.000000Z#" + journalId)
+        assertThat(items[2].put().item()["sk"]!!.s()).isEqualTo("OCC#10001786512600000000#" + journalId)
         assertThat(items[2].put().item()["type"]!!.s()).isEqualTo("study")
     }
 

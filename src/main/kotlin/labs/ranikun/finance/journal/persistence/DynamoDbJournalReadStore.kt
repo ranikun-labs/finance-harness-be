@@ -10,7 +10,6 @@ import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty
 import org.springframework.context.annotation.Primary
 import org.springframework.core.env.Environment
 import org.springframework.dao.DataAccessException
-import org.springframework.dao.DataAccessResourceFailureException
 import org.springframework.dao.TransientDataAccessResourceException
 import org.springframework.stereotype.Component
 import software.amazon.awssdk.core.exception.SdkException
@@ -22,7 +21,6 @@ import software.amazon.awssdk.services.dynamodb.model.GetItemRequest
 import software.amazon.awssdk.services.dynamodb.model.KeysAndAttributes
 import software.amazon.awssdk.services.dynamodb.model.QueryRequest
 import java.time.Instant
-import java.time.LocalDateTime
 import java.util.UUID
 
 const val JOURNAL_READ_STORE_DYNAMODB_PREFIX = "finance.journal.read-store.dynamodb"
@@ -67,7 +65,7 @@ class DynamoDbJournalReadStore(
         return JournalDetailRecord(
             journalId = UUID.fromString(str(item, ATTR_JOURNAL_ID)),
             type = str(item, ATTR_TYPE),
-            occurredLocalAt = LocalDateTime.parse(str(item, ATTR_OCCURRED_LOCAL_AT)),
+            occurredLocalAt = JournalTimeKey.local(str(item, ATTR_OCCURRED_LOCAL_AT)),
             timeZone = str(item, ATTR_OCCURRED_TIME_ZONE),
             createdAt = Instant.parse(str(item, ATTR_CREATED_AT)),
             updatedAt = Instant.parse(str(item, ATTR_UPDATED_AT)),
@@ -98,10 +96,11 @@ class DynamoDbJournalReadStore(
         var startKey: Map<String, AttributeValue>? = null
         while (result.size < limitPlusOne) {
             val remaining = limitPlusOne - result.size
+            // 삭제·다른 종류 항목이 많아도 왕복이 폭증하지 않도록 Query 크기에 최소값을 둔다. 초과분은 버리고 다음 호출이 다시 읽는다.
             val page = try {
-                client.query(listQuery(owner, cursorSortKey, type, remaining, startKey))
+                client.query(listQuery(owner, cursorSortKey, type, maxOf(remaining, MIN_QUERY_LIMIT), startKey))
             } catch (exception: SdkException) {
-                throw translateDynamoDbFailure("list", exception)
+                throw readFailure("list", exception)
             }
 
             val candidates = page.items().filter { it[ATTR_SK_NAME]?.s() != cursorSortKey }
@@ -168,7 +167,7 @@ class DynamoDbJournalReadStore(
                     .build(),
             ).item()
         } catch (exception: SdkException) {
-            throw translateDynamoDbFailure("detail", exception)
+            throw readFailure("detail", exception)
         }
         if (item.isNullOrEmpty() || item.containsKey(ATTR_DELETED_AT)) return null
         return item
@@ -189,7 +188,7 @@ class DynamoDbJournalReadStore(
                 val response: BatchGetItemResponse = try {
                     client.batchGetItem(BatchGetItemRequest.builder().requestItems(requestItems).build())
                 } catch (exception: SdkException) {
-                    throw translateDynamoDbFailure("batch-read", exception)
+                    throw readFailure("batch-read", exception)
                 }
                 response.responses()[properties.tableName].orEmpty().forEach { item ->
                     bodies[UUID.fromString(str(item, ATTR_JOURNAL_ID))] = item
@@ -211,8 +210,8 @@ class DynamoDbJournalReadStore(
     private fun toListRecord(body: Map<String, AttributeValue>): JournalListRecord = JournalListRecord(
         journalId = UUID.fromString(str(body, ATTR_JOURNAL_ID)),
         type = str(body, ATTR_TYPE),
-        occurredAtUtc = Instant.parse(str(body, ATTR_OCCURRED_AT)),
-        occurredLocalAt = LocalDateTime.parse(str(body, ATTR_OCCURRED_LOCAL_AT)),
+        occurredAtUtc = JournalTimeKey.instant(str(body, ATTR_OCCURRED_AT)),
+        occurredLocalAt = JournalTimeKey.local(str(body, ATTR_OCCURRED_LOCAL_AT)),
         timeZone = str(body, ATTR_OCCURRED_TIME_ZONE),
         assetName = optStr(body, ATTR_ASSET_NAME),
         action = optStr(body, ATTR_ACTION),
@@ -229,8 +228,12 @@ class DynamoDbJournalReadStore(
 
     private fun s(value: String): AttributeValue = AttributeValue.builder().s(value).build()
 
+    private fun readFailure(operationName: String, exception: SdkException): DataAccessException =
+        translateDynamoDbFailure(operationName, exception, "Journal read")
+
     companion object {
         private const val BATCH_LIMIT = 100
+        private const val MIN_QUERY_LIMIT = 100
         private const val RETRY_BACKOFF_MILLIS = 20L
         private const val OCC_PREFIX = "OCC#"
         private const val ATTR_SK_NAME = "sk"
@@ -256,6 +259,6 @@ class DynamoDbJournalReadStore(
 
         /** 목록 키 문자열. 쓰기 쪽과 같은 형식이며 커서 경계로도 쓴다. */
         internal fun listSortKey(occurredAt: Instant, journalId: UUID): String =
-            OCC_PREFIX + DynamoDbJournalIdempotencyRepositoryAdapter.CREATED_AT_FORMAT.format(occurredAt) + "#" + journalId
+            OCC_PREFIX + JournalTimeKey.ofInstant(occurredAt) + "#" + journalId
     }
 }
