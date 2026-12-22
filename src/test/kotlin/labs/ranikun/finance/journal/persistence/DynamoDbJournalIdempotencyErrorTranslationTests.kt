@@ -10,6 +10,7 @@ import org.springframework.dao.DataAccessResourceFailureException
 import org.springframework.dao.TransientDataAccessResourceException
 import software.amazon.awssdk.core.exception.SdkClientException
 import software.amazon.awssdk.services.dynamodb.DynamoDbClient
+import software.amazon.awssdk.services.dynamodb.model.AttributeValue
 import software.amazon.awssdk.services.dynamodb.model.ConditionalCheckFailedException
 import software.amazon.awssdk.services.dynamodb.model.ProvisionedThroughputExceededException
 import software.amazon.awssdk.services.dynamodb.model.PutItemRequest
@@ -26,14 +27,60 @@ class DynamoDbJournalIdempotencyErrorTranslationTests {
         JournalIdempotencyDynamoDbProperties(tableName = "finance-idem-unit", region = "us-east-1"),
     )
 
-    private fun save() = repository.save(
+    private val journalId = UUID.fromString("0190e8f0-8a00-7000-8000-0000000000d1")
+    private val fingerprint = "v1:sha256:${"f".repeat(64)}"
+
+    private fun save(journalId: UUID = this.journalId, fingerprint: String = this.fingerprint) = repository.save(
         IdentityUserId("111122223333"),
         "journal.create.v1",
         secretKey,
-        "v1:sha256:${"f".repeat(64)}",
-        UUID.fromString("0190e8f0-8a00-7000-8000-0000000000d1"),
+        fingerprint,
+        journalId,
         Instant.parse("2026-08-12T05:30:00Z"),
     )
+
+    private fun existingItem(journalId: String, fingerprint: String): Map<String, AttributeValue> = mapOf(
+        DynamoDbJournalIdempotencyRepositoryAdapter.ATTR_JOURNAL_ID to AttributeValue.builder().s(journalId).build(),
+        DynamoDbJournalIdempotencyRepositoryAdapter.ATTR_REQUEST_FINGERPRINT to AttributeValue.builder().s(fingerprint).build(),
+    )
+
+    @Test
+    fun retryAfterLostResponseWithSameJournalAndFingerprintSucceeds() {
+        Mockito.`when`(client.putItem(any(PutItemRequest::class.java)))
+            .thenThrow(
+                ConditionalCheckFailedException.builder()
+                    .item(existingItem(journalId.toString(), fingerprint))
+                    .build(),
+            )
+
+        // 자기 쓰기: 예외 없이 끝나야 한다.
+        save()
+        Mockito.verify(client).putItem(any(PutItemRequest::class.java))
+    }
+
+    @Test
+    fun conditionalFailureWithDifferentJournalIdIsStillNamespaceViolation() {
+        Mockito.`when`(client.putItem(any(PutItemRequest::class.java)))
+            .thenThrow(
+                ConditionalCheckFailedException.builder()
+                    .item(existingItem("0190e8f0-8a00-7000-8000-0000000000ee", fingerprint))
+                    .build(),
+            )
+
+        assertThatThrownBy { save() }.isInstanceOf(JournalIdempotencyNamespaceViolationException::class.java)
+    }
+
+    @Test
+    fun conditionalFailureWithDifferentFingerprintIsStillNamespaceViolation() {
+        Mockito.`when`(client.putItem(any(PutItemRequest::class.java)))
+            .thenThrow(
+                ConditionalCheckFailedException.builder()
+                    .item(existingItem(journalId.toString(), "v1:sha256:${"0".repeat(64)}"))
+                    .build(),
+            )
+
+        assertThatThrownBy { save() }.isInstanceOf(JournalIdempotencyNamespaceViolationException::class.java)
+    }
 
     @Test
     fun conditionalCheckFailureBecomesNamespaceViolationWithoutKeyOrCause() {

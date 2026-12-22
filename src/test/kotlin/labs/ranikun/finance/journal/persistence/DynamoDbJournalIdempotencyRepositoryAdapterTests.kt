@@ -7,7 +7,6 @@ import org.assertj.core.api.Assertions.assertThatThrownBy
 import org.junit.jupiter.api.Tag
 import org.junit.jupiter.api.Test
 import java.time.Instant
-import java.time.temporal.ChronoUnit
 import java.util.UUID
 import java.util.concurrent.Callable
 import java.util.concurrent.CountDownLatch
@@ -21,7 +20,8 @@ import java.util.concurrent.TimeUnit
 @Tag("real-engine")
 class DynamoDbJournalIdempotencyRepositoryAdapterTests : JournalIdempotencyRepositoryContractTests() {
 
-    override val repository: JournalIdempotencyRepository = DynamoDbLocalFixture.newRepository()
+    private val tableName: String = DynamoDbLocalFixture.newTableName()
+    override val repository: JournalIdempotencyRepository = DynamoDbLocalFixture.repositoryFor(tableName)
 
     override fun seedJournal(journalId: UUID) {
         // DynamoDB 저장소에는 journals 외래키가 없으므로 준비할 행이 없다.
@@ -33,10 +33,23 @@ class DynamoDbJournalIdempotencyRepositoryAdapterTests : JournalIdempotencyRepos
         val createdAt = Instant.parse("2026-08-12T05:30:00.123456789Z")
         val owner = IdentityUserId("contract-user-time")
 
-        repository.save(owner, "journal.create.v1", "contract-time", "v1:sha256:${"b".repeat(64)}", journalId, createdAt)
+        val fingerprint = "v1:sha256:${"b".repeat(64)}"
+        repository.save(owner, "journal.create.v1", "contract-time", fingerprint, journalId, createdAt)
 
         assertThat(repository.find(owner, "journal.create.v1", "contract-time")!!.journalId).isEqualTo(journalId)
-        assertThat(createdAt.truncatedTo(ChronoUnit.MICROS)).isEqualTo(Instant.parse("2026-08-12T05:30:00.123456Z"))
+        // 어댑터 조회가 아니라 저장된 속성을 직접 읽어 마이크로초 절삭과 속성 이름을 확인한다.
+        val raw = DynamoDbLocalFixture.rawItem(
+            tableName,
+            DynamoDbJournalIdempotencyRepositoryAdapter.partitionKey(owner.value),
+            DynamoDbJournalIdempotencyRepositoryAdapter.sortKey("journal.create.v1", "contract-time"),
+        )
+        assertThat(raw[DynamoDbJournalIdempotencyRepositoryAdapter.ATTR_CREATED_AT]!!.s())
+            .isEqualTo("2026-08-12T05:30:00.123456Z")
+        assertThat(raw[DynamoDbJournalIdempotencyRepositoryAdapter.ATTR_JOURNAL_ID]!!.s()).isEqualTo(journalId.toString())
+        assertThat(raw[DynamoDbJournalIdempotencyRepositoryAdapter.ATTR_REQUEST_FINGERPRINT]!!.s()).isEqualTo(fingerprint)
+        assertThat(raw[DynamoDbJournalIdempotencyRepositoryAdapter.ATTR_IDENTITY_USER_ID]!!.s()).isEqualTo(owner.value)
+        assertThat(raw[DynamoDbJournalIdempotencyRepositoryAdapter.ATTR_OPERATION]!!.s()).isEqualTo("journal.create.v1")
+        assertThat(raw[DynamoDbJournalIdempotencyRepositoryAdapter.ATTR_IDEMPOTENCY_KEY]!!.s()).isEqualTo("contract-time")
     }
 
     @Test
@@ -87,16 +100,18 @@ class DynamoDbJournalIdempotencyConcurrentSaveTests {
                 })
             }
             start.countDown()
-            val outcomes = futures.map { it.get(60, TimeUnit.SECONDS) }
+            val outcomes = journalIds.zip(futures.map { it.get(60, TimeUnit.SECONDS) })
 
-            val losers = outcomes.filterNotNull()
-            assertThat(outcomes.count { it == null }).isEqualTo(1)
+            // 성공한 스레드(예외 없음)가 쓴 journalId가 저장소에 남은 승자여야 한다.
+            val succeeded = outcomes.filter { it.second == null }.map { it.first }
+            assertThat(succeeded).hasSize(1)
+            val losers = outcomes.mapNotNull { it.second }
             assertThat(losers).hasSize(writers - 1)
             assertThat(losers).allSatisfy { assertThat(it).isInstanceOf(JournalIdempotencyNamespaceViolationException::class.java) }
 
             val winner = repository.find(owner, operation, key)
             assertThat(winner).isNotNull
-            assertThat(journalIds).contains(winner!!.journalId)
+            assertThat(winner!!.journalId).isEqualTo(succeeded.single())
         } finally {
             pool.shutdownNow()
         }
