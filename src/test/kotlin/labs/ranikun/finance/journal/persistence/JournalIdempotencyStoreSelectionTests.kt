@@ -2,8 +2,12 @@ package labs.ranikun.finance.journal.persistence
 
 import labs.ranikun.finance.identity.application.CurrentUserPort
 import labs.ranikun.finance.journal.application.JournalCreateApplicationService
+import labs.ranikun.finance.journal.application.JournalCreateUnitPort
+import labs.ranikun.finance.journal.application.JournalIdGenerator
 import labs.ranikun.finance.journal.application.JournalIdempotencyConstraintViolationDetector
 import labs.ranikun.finance.journal.application.JournalIdempotencyRecovery
+import labs.ranikun.finance.journal.application.JournalLifecycleService
+import labs.ranikun.finance.journal.application.JournalStore
 import labs.ranikun.finance.journal.domain.JournalIdempotencyRepository
 import org.assertj.core.api.Assertions.assertThat
 import org.junit.jupiter.api.Test
@@ -11,6 +15,7 @@ import org.mockito.Mockito
 import org.springframework.boot.test.context.runner.ApplicationContextRunner
 import software.amazon.awssdk.services.dynamodb.DynamoDbClient
 import labs.ranikun.finance.journal.application.JournalCreateFingerprint
+import java.time.Clock
 
 /**
  * 저장소 선택 플래그와 fail-fast 규칙을 실제 빈 등록 조건으로 확인한다. Docker·AWS 자격 증명은 필요 없다.
@@ -24,6 +29,25 @@ class JournalIdempotencyStoreSelectionTests {
             JpaJournalIdempotencyRepositoryAdapter::class.java,
         )
         .withBean(JournalIdempotencyRecordJpaRepository::class.java, { Mockito.mock(JournalIdempotencyRecordJpaRepository::class.java) })
+
+    /**
+     * 생성 단위 포트의 JPA 구현([JpaJournalCreateUnitAdapter])과 그 의존 빈을 모의로 등록한 runner.
+     * 어댑터의 조건 애노테이션이 실제로 포트 빈을 켜고 끄는지 확인하려면 어댑터가 등록돼 있어야 한다.
+     */
+    private val createUnitRunner = runner
+        .withUserConfiguration(JpaJournalCreateUnitAdapter::class.java)
+        .withBean(JournalIdGenerator::class.java, { Mockito.mock(JournalIdGenerator::class.java) })
+        .withBean(JournalStore::class.java, { Mockito.mock(JournalStore::class.java) })
+        .withBean(JournalLifecycleService::class.java, { Mockito.mock(JournalLifecycleService::class.java) })
+        .withBean(Clock::class.java, { Clock.systemUTC() })
+
+    /** 생성 서비스까지 조립해 포트 빈 유무가 기동 결과로 드러나게 하는 runner. */
+    private val createServiceRunner = createUnitRunner
+        .withUserConfiguration(JournalCreateApplicationService::class.java)
+        .withBean(CurrentUserPort::class.java, { Mockito.mock(CurrentUserPort::class.java) })
+        .withBean(JournalCreateFingerprint::class.java, { JournalCreateFingerprint() })
+        .withBean(JournalIdempotencyRecovery::class.java, { Mockito.mock(JournalIdempotencyRecovery::class.java) })
+        .withBean(JournalIdempotencyConstraintViolationDetector::class.java, { JournalIdempotencyConstraintViolationDetector() })
 
     private val dynamoProperties = arrayOf(
         "finance.journal.idempotency.store=dynamodb",
@@ -101,17 +125,67 @@ class JournalIdempotencyStoreSelectionTests {
     }
 
     @Test
-    fun dynamoDbFlagLeavesNoCreateUnitPortSoCreateServiceFailsToStart() {
+    fun jpaFlagRegistersCreateUnitPortAndAssemblesCreateService() {
+        createServiceRunner.withPropertyValues("finance.journal.idempotency.store=jpa").run { context ->
+            assertThat(context).hasNotFailed()
+            assertThat(context).hasSingleBean(JournalCreateUnitPort::class.java)
+            assertThat(context.getBean(JournalCreateUnitPort::class.java))
+                .isInstanceOf(JpaJournalCreateUnitAdapter::class.java)
+            assertThat(context).hasSingleBean(JournalCreateApplicationService::class.java)
+        }
+    }
+
+    @Test
+    fun missingFlagDefaultsToJpaCreateUnitPortAndAssemblesCreateService() {
+        createServiceRunner.run { context ->
+            assertThat(context).hasNotFailed()
+            assertThat(context.getBean(JournalCreateUnitPort::class.java))
+                .isInstanceOf(JpaJournalCreateUnitAdapter::class.java)
+            assertThat(context).hasSingleBean(JournalCreateApplicationService::class.java)
+        }
+    }
+
+    @Test
+    fun dynamoDbFlagRemovesCreateUnitPortSoCreateServiceFailsToStart() {
         // 본문은 PostgreSQL, 멱등성 기록은 DynamoDB로 갈라지는 혼합 조합은 생성 단위 포트를 제공하지 않는다.
-        val createRunner = runner
-            .withUserConfiguration(JournalCreateApplicationService::class.java)
-            .withBean(CurrentUserPort::class.java, { Mockito.mock(CurrentUserPort::class.java) })
-            .withBean(JournalCreateFingerprint::class.java, { JournalCreateFingerprint() })
-            .withBean(JournalIdempotencyRecovery::class.java, { Mockito.mock(JournalIdempotencyRecovery::class.java) })
-            .withBean(JournalIdempotencyConstraintViolationDetector::class.java, { JournalIdempotencyConstraintViolationDetector() })
-        createRunner.withPropertyValues(*dynamoProperties, "spring.profiles.active=test").run { context ->
+        // 어댑터가 등록된 runner에서 실패해야 조건 애노테이션이 포트를 실제로 끈다는 뜻이 된다.
+        createServiceRunner.withPropertyValues(*dynamoProperties, "spring.profiles.active=test").run { context ->
             assertThat(context).hasFailed()
             assertThat(context.startupFailure).hasStackTraceContaining("JournalCreateUnitPort")
+        }
+    }
+
+    @Test
+    fun dynamoDbFlagLeavesAdapterUnregisteredWhenContextStarts() {
+        // 실패 컨텍스트에는 빈 검사를 쓸 수 없으므로, 기동되는 runner에서 어댑터·포트 부재를 직접 확인한다.
+        createUnitRunner.withPropertyValues(*dynamoProperties, "spring.profiles.active=test").run { context ->
+            assertThat(context).hasNotFailed()
+            assertThat(context).doesNotHaveBean(JpaJournalCreateUnitAdapter::class.java)
+            assertThat(context).doesNotHaveBean(JournalCreateUnitPort::class.java)
+        }
+    }
+
+    @Test
+    fun unknownStoreValueRemovesCreateUnitPortSoCreateServiceFailsToStart() {
+        // 오타(dynmodb)는 어떤 저장소 빈도 켜지 않으므로 포트도 없고 생성 서비스 기동이 실패해야 한다.
+        createServiceRunner.withPropertyValues(
+            "finance.journal.idempotency.store=dynmodb",
+            "spring.profiles.active=test",
+        ).run { context ->
+            assertThat(context).hasFailed()
+            assertThat(context.startupFailure).hasStackTraceContaining("JournalCreateUnitPort")
+        }
+    }
+
+    @Test
+    fun unknownStoreValueLeavesAdapterUnregisteredWhenContextStarts() {
+        createUnitRunner.withPropertyValues(
+            "finance.journal.idempotency.store=dynmodb",
+            "spring.profiles.active=test",
+        ).run { context ->
+            assertThat(context).hasNotFailed()
+            assertThat(context).doesNotHaveBean(JpaJournalCreateUnitAdapter::class.java)
+            assertThat(context).doesNotHaveBean(JournalCreateUnitPort::class.java)
         }
     }
 

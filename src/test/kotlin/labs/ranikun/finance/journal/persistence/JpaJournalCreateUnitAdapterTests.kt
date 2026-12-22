@@ -56,6 +56,8 @@ class JpaJournalCreateUnitAdapterTests {
         assertThat(result).isEqualTo(JournalCreateUnitResult.Created(journalId))
         assertThat(journalStore.calls).isEqualTo(1)
         assertThat(idempotencyStore.saveCalls).isEqualTo(1)
+        assertThat(idempotencyStore.savedOwner).isEqualTo(owner)
+        assertThat(idempotencyStore.savedKey).isEqualTo(key)
         assertThat(idempotencyStore.savedOperation).isEqualTo(JOURNAL_CREATE_OPERATION)
         assertThat(idempotencyStore.savedFingerprint).isEqualTo(fingerprint)
         assertThat(idempotencyStore.savedJournalId).isEqualTo(journalId)
@@ -149,6 +151,8 @@ class JpaJournalCreateUnitAdapterTests {
         private val existing: JournalIdempotencyRecord?,
     ) : JournalIdempotencyRepository {
         var saveCalls = 0
+        var savedOwner: IdentityUserId? = null
+        var savedKey: String? = null
         var savedOperation: String? = null
         var savedFingerprint: String? = null
         var savedJournalId: UUID? = null
@@ -168,6 +172,8 @@ class JpaJournalCreateUnitAdapterTests {
             createdAt: Instant,
         ) {
             saveCalls += 1
+            savedOwner = owner
+            savedKey = idempotencyKey
             savedOperation = operation
             savedFingerprint = requestFingerprint
             savedJournalId = journalId
