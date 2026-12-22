@@ -18,6 +18,10 @@ Items contain `retrospectiveId`, `journalId`, `sourceRevision`, UTC `createdAt`,
 
 For a new append, the server checks the active parent and locks it while comparing the revision and inserting the new row. A stale revision returns 409 with `journal_revision_conflict`. The same key and normalized content for one parent replay the original append. Reusing that key with different content returns 409 with `idempotency_key_reused`. A replay still requires an active parent owned by the caller. Foreign, missing, and soft-deleted parents return the existing journal 404. A physical parent deletion cascades. Original journal fields and revision are unchanged. No automated AI output or source body copy is stored here.
 
+## Storage
+
+PostgreSQL is the default store. A DynamoDB store with the same contract exists behind switches that are off by default and refused outside the `local` and `test` profiles. See `docs/dynamodb-readstore-design.md`.
+
 ## DEV activation
 
 Apply the additive V5 migration through the Finance migration lane, verify the runtime PostgreSQL role has SELECT and INSERT on the new table, then enable the backend and corresponding frontend feature flags in DEV. Verify authenticated write/readback and foreign-owner denial via the deployed identity boundary before extending availability. Application rollback can leave the additive table in place. Existing privacy and retention gates apply to any live user content.

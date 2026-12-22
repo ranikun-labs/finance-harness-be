@@ -16,11 +16,10 @@ PostgreSQL(JPA)이 기준 구현으로 남고, 두 어댑터는 같은 포트 �
 
 ## 금지: 켜기 전 조건
 `store=dynamodb`만 켜면 멱등성 기록은 DynamoDB에, 저널 행은 PostgreSQL에 써서 한 트랜잭션이 두 저장소로 갈라진다.
-그래서 `store=dynamodb`에서는 생성 단위 포트 빈이 없어 생성 서비스 기동이 실패한다(fail-fast, 기본 동작).
+그래서 저널 DynamoDB 스위치는 모두 함께만 켤 수 있고, 일부만 켜면 기동이 실패한다(`dynamodb-readstore-design.md`의 "스위치 규칙").
 - 저널 생성 단위(create unit) 포트: `JournalCreateUnitPort`, JPA 구현(`JpaJournalCreateUnitAdapter`), DynamoDB 구현(`DynamoDbJournalCreateUnitAdapter`)이 있다.
 - DynamoDB 생성 단위 구현은 `finance.journal.create-unit.dynamodb.enabled=true`라는 **별도 명시 플래그** 뒤에만 등록된다. 기본값은 꺼짐이다.
-- 아직 켜면 안 되는 이유: 회고가 PostgreSQL에만 있다(조회와 수정·삭제·복구·삭제 목록은 별도 스위치로 DynamoDB를 고를 수 있다).
-  DynamoDB로 만든 저널은 PostgreSQL에 없으므로 회고를 쓰거나 읽을 수 없다. 회고가 DynamoDB로 옮겨지기 전에는 운영·DEV에서 켜지 않는다.
+- 아직 켜면 안 되는 이유: 저널과 회고의 DynamoDB 구현은 모두 있지만 기존 데이터 이관과 실제 환경 검증이 없다. 남은 조건은 `dynamodb-readstore-design.md`의 "켜기 전 남은 조건"이다.
 - 켜기 전 조건: 멱등성 기록이 가리킨 본문이 없을 때(데이터 불일치) 본문 내용 없이 오류 로그로 드러나게 한다. 아직 구현하지 않았다.
 - 운영·DEV 프로필 허용은 이 PR에 없다. `store=dynamodb`는 여전히 `local`·`test`에서만 기동된다.
 
@@ -31,6 +30,7 @@ PostgreSQL(JPA)이 기준 구현으로 남고, 두 어댑터는 같은 포트 �
 | 멱등성 기록 | `USER#<owner>` | `IDEM#<operation>#<key>` | 위 "키·항목 설계"와 동일 |
 
 - 세 Put(본문, 멱등성 기록, 목록 항목 `OCC#`)을 TransactWriteItems 한 번으로 쓴다. 세 항목 모두 `attribute_not_exists(pk)` 조건이다. 셋 다 남거나 셋 다 없다.
+- 요청마다 `ClientRequestToken`을 붙인다. 저장된 뒤 응답이 유실돼 SDK가 다시 보내도 자기 기록을 동시 승자로 오해하지 않는다.
 - 쓰기 전 같은 키를 ConsistentRead로 조회한다. 지문이 같으면 Replayed, 다르면 Conflict, 본문에 `deletedAt`이 있으면 `JournalDeletedException`이다.
 - 재생 확인은 포트의 `requireActiveForReplay`다. 생성 재생과 동시 패자 복구(`JournalIdempotencyRecovery`)가 함께 쓴다. PostgreSQL은 행 잠금, DynamoDB는 본문 ConsistentRead로 판정한다. 없는 저널과 남의 저널은 둘 다 `JournalNotFoundException`이다.
 - 취소 사유 해석(항목 0=본문, 1=기록, 2=목록): 기록 `ConditionalCheckFailed`는 동시 패자이므로 `JournalIdempotencyNamespaceViolationException`이다(서비스가 승자를 복구한다).
@@ -72,4 +72,4 @@ PostgreSQL(JPA)이 기준 구현으로 남고, 두 어댑터는 같은 포트 �
 - 시각은 마이크로초 이하를 버린다. PostgreSQL `timestamptz`의 반올림 규칙과 같은지는 아직 검증하지 않았다.
 
 ## 범위 밖
-Flyway 마이그레이션, 테이블·Terraform 생성, 회고 변경(PostgreSQL 유지. 조회와 수정·삭제·복구는 `dynamodb-readstore-design.md`), 데이터 이관, TTL, 운영·DEV 프로필 허용, 패키지 공개는 하지 않는다.
+Flyway 마이그레이션, 테이블·Terraform 생성, 저널 조회·수정·삭제·복구와 회고(`dynamodb-readstore-design.md`), 데이터 이관, TTL, 운영·DEV 프로필 허용, 패키지 공개는 하지 않는다.
