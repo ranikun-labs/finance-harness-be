@@ -12,29 +12,28 @@ data class JournalLifecycleState(val journalId: String, val revision: Long, val 
 class JournalDeletedException(val journalId: UUID, val revision: Long) : IllegalStateException("Journal deleted")
 
 @Service
-class JournalLifecycleService(private val currentUserPort: CurrentUserPort, private val jdbc: JdbcTemplate) {
+class JournalLifecycleService(
+    private val currentUserPort: CurrentUserPort,
+    private val mutations: JournalMutationUnitPort,
+    // 삭제 목록 조회와 생성 재생 확인(requireActiveForReplay)만 쓴다. 두 경로는 아직 포트로 옮기지 않았다.
+    private val jdbc: JdbcTemplate,
+) {
     @Transactional
     fun transition(id: UUID, request: Map<String, Any?>, restore: Boolean): JournalLifecycleState {
         if (request.keys != setOf("expectedRevision")) throw InvalidJournalEditException("request")
         val raw = request["expectedRevision"]
         if (raw !is Int && raw !is Long) throw InvalidJournalEditException("expectedRevision")
         val expected = (raw as Number).toLong()
-        if (expected < 0 || expected > MAX_REVISION) throw InvalidJournalEditException("expectedRevision")
+        if (expected < 0 || expected > JOURNAL_MAX_REVISION) throw InvalidJournalEditException("expectedRevision")
         val owner = currentUserPort.currentUserId()
-        val row = lock(owner, id)
-        val current = (row["revision"] as Number).toLong()
-        val deleted = row["deleted_at"] != null
-        val desiredDeleted = !restore
-        // Confirm only the observed current state on a lost-response retry; never reapply it.
-        if (deleted == desiredDeleted && expected < MAX_REVISION && current == expected + 1) {
-            return JournalLifecycleState(id.toString(), current, if (deleted) "deleted" else "active")
+        val target = if (restore) JournalLifecycleTarget.ACTIVE else JournalLifecycleTarget.DELETED
+        val revision = when (val result = mutations.transition(JournalTransitionUnitRequest(owner, id, expected, target))) {
+            is JournalTransitionUnitResult.Applied -> result.revision
+            is JournalTransitionUnitResult.AlreadyInState -> result.revision
+            JournalTransitionUnitResult.RevisionConflict -> throw JournalRevisionConflictException()
+            JournalTransitionUnitResult.NotFound -> throw JournalNotFoundException()
         }
-        if (deleted == desiredDeleted || current != expected || current == MAX_REVISION) {
-            throw JournalRevisionConflictException()
-        }
-        jdbc.update("UPDATE journals SET deleted_at=" + (if (restore) "NULL" else "CURRENT_TIMESTAMP") +
-            ", revision=revision+1, updated_at=CURRENT_TIMESTAMP WHERE id=? AND identity_user_id=?", id, owner.value)
-        return JournalLifecycleState(id.toString(), current + 1, if (restore) "active" else "deleted")
+        return JournalLifecycleState(id.toString(), revision, if (restore) "active" else "deleted")
     }
 
     @Transactional(propagation = Propagation.MANDATORY)
@@ -54,6 +53,4 @@ class JournalLifecycleService(private val currentUserPort: CurrentUserPort, priv
     private fun lock(owner: IdentityUserId, id: UUID) = jdbc.queryForList(
         "SELECT revision,deleted_at FROM journals WHERE id=? AND identity_user_id=? FOR UPDATE", id, owner.value)
         .singleOrNull() ?: throw JournalNotFoundException()
-
-    private companion object { const val MAX_REVISION = 9007199254740991L }
 }
