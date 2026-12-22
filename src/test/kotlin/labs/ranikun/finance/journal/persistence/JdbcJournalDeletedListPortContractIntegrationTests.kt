@@ -54,6 +54,11 @@ class JdbcJournalDeletedListPortContractIntegrationTests : JournalDeletedListPor
         assertThat(mutationUnitPort.transition(request)).isEqualTo(JournalTransitionUnitResult.Applied(record.revision + 1))
     }
 
+    override fun delete(owner: IdentityUserId, journalId: UUID, expectedRevision: Long) {
+        val request = JournalTransitionUnitRequest(owner, journalId, expectedRevision, JournalLifecycleTarget.DELETED)
+        assertThat(mutationUnitPort.transition(request)).isEqualTo(JournalTransitionUnitResult.Applied(expectedRevision + 1))
+    }
+
     private fun insert(owner: IdentityUserId, journalId: UUID, type: String, revision: Long, deletedAt: Instant?) {
         jdbcTemplate.update(
             """

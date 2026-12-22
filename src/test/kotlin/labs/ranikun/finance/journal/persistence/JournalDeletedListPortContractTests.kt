@@ -27,6 +27,9 @@ abstract class JournalDeletedListPortContractTests {
     /** 삭제된 저널을 복구한다. */
     protected abstract fun restore(owner: IdentityUserId, record: JournalDeletedRecord)
 
+    /** 활성 저널을 삭제한다. 삭제 시각은 구현이 정한다. */
+    protected abstract fun delete(owner: IdentityUserId, journalId: UUID, expectedRevision: Long)
+
     private val owner = IdentityUserId("tck-user-a")
     private val stranger = IdentityUserId("tck-user-b")
     private val base = Instant.parse("2026-08-12T05:30:00.123456Z")
@@ -101,6 +104,25 @@ abstract class JournalDeletedListPortContractTests {
         restore(owner, restored)
 
         assertThat(port.findDeleted(owner, 10)).containsExactly(kept)
+    }
+
+    @Test
+    fun deletingAgainAfterRestoreListsTheJournalOnceWithItsCurrentRevision() {
+        seedActive(owner, id(1))
+
+        delete(owner, id(1), 0)
+        val first = port.findDeleted(owner, 10).single()
+        assertThat(first.journalId).isEqualTo(id(1))
+        assertThat(first.type).isEqualTo("study")
+        assertThat(first.revision).isEqualTo(1)
+        restore(owner, first)
+        assertThat(port.findDeleted(owner, 10)).isEmpty()
+        delete(owner, id(1), 2)
+
+        val second = port.findDeleted(owner, 10).single()
+        assertThat(second.revision).isEqualTo(3)
+        assertThat(second.deletedAt).isAfterOrEqualTo(first.deletedAt)
+        assertThat(port.findDeleted(stranger, 10)).isEmpty()
     }
 
     private fun id(sequence: Long) = UUID(0x0190e8f08a007000, Long.MIN_VALUE + sequence)

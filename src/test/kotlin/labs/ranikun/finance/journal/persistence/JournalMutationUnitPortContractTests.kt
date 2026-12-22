@@ -266,6 +266,31 @@ abstract class JournalMutationUnitPortContractTests {
         }
     }
 
+    @Test
+    fun concurrentDeletesWithTheSameRevisionApplyOnceAndTheOtherConfirms() {
+        seed(owner, id, original, 0)
+
+        val (first, second) = race({ transition(0, JournalLifecycleTarget.DELETED) }, { transition(0, JournalLifecycleTarget.DELETED) })
+
+        assertThat(listOf(first, second))
+            .containsExactlyInAnyOrder(JournalTransitionUnitResult.Applied(1), JournalTransitionUnitResult.AlreadyInState(1))
+        assertThat(stored(id)).isEqualTo(StoredJournal(1, true, original))
+    }
+
+    @Test
+    fun restoreRacingWithARetriedDeleteAlwaysEndsActive() {
+        seed(owner, id, original, 0)
+        transition(0, JournalLifecycleTarget.DELETED)
+
+        val (restore, retriedDelete) =
+            race({ transition(1, JournalLifecycleTarget.ACTIVE) }, { transition(0, JournalLifecycleTarget.DELETED) })
+
+        assertThat(restore).isEqualTo(JournalTransitionUnitResult.Applied(2))
+        // 재시도가 복구보다 먼저 읽었으면 삭제 상태 확인, 나중이면 충돌이다. 어느 쪽도 다시 지우지 않는다.
+        assertThat(retriedDelete).isIn(JournalTransitionUnitResult.AlreadyInState(1), JournalTransitionUnitResult.RevisionConflict)
+        assertThat(stored(id)).isEqualTo(StoredJournal(2, false, original))
+    }
+
     private fun edit(expected: Long, content: JournalEditContent) =
         port.edit(JournalEditUnitRequest(owner, id, change(expected) { content }))
 
