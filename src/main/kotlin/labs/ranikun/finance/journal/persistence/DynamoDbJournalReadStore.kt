@@ -96,9 +96,9 @@ class DynamoDbJournalReadStore(
         var startKey: Map<String, AttributeValue>? = null
         while (result.size < limitPlusOne) {
             val remaining = limitPlusOne - result.size
-            // 삭제·다른 종류 항목이 많아도 왕복이 폭증하지 않도록 Query 크기에 최소값을 둔다. 초과분은 버리고 다음 호출이 다시 읽는다.
+            // 색인 Query는 삭제·다른 종류 항목이 많아도 왕복이 폭증하지 않도록 최소 100개씩 읽는다.
             val page = try {
-                client.query(listQuery(owner, cursorSortKey, type, maxOf(remaining, MIN_QUERY_LIMIT), startKey))
+                client.query(listQuery(owner, cursorSortKey, type, maxOf(remaining, INDEX_QUERY_LIMIT), startKey))
             } catch (exception: SdkException) {
                 throw readFailure("list", exception)
             }
@@ -106,11 +106,19 @@ class DynamoDbJournalReadStore(
             val candidates = page.items().filter { it[ATTR_SK_NAME]?.s() != cursorSortKey }
                 .filter { type == null || it[ATTR_TYPE]?.s() == type }
                 .map { UUID.fromString(str(it, ATTR_JOURNAL_ID)) }
-            val bodies = batchGetBodies(owner, candidates)
-            for (id in candidates) {
-                val body = bodies[id] ?: continue
-                if (body.containsKey(ATTR_DELETED_AT)) continue
-                result.add(toListRecord(body))
+            // 본문은 남은 필요 수만큼만 읽고(하한 MIN_BODY_BATCH) 채워지면 멈춘다. 멈춘 뒤 남은 후보는 읽지 않으며,
+            // 다음 호출은 마지막으로 돌려준 항목의 커서 뒤부터 다시 색인을 읽으므로 누락·중복이 없다.
+            var position = 0
+            while (position < candidates.size && result.size < limitPlusOne) {
+                val need = limitPlusOne - result.size
+                val chunk = candidates.subList(position, minOf(candidates.size, position + need.coerceIn(MIN_BODY_BATCH, BATCH_LIMIT)))
+                position += chunk.size
+                val bodies = batchGetBodies(owner, chunk)
+                for (id in chunk) {
+                    val body = bodies[id] ?: continue
+                    if (body.containsKey(ATTR_DELETED_AT)) continue
+                    result.add(toListRecord(body))
+                }
             }
 
             val next = page.lastEvaluatedKey()
@@ -173,7 +181,7 @@ class DynamoDbJournalReadStore(
         return item
     }
 
-    /** 본문을 한 번에 가져온다. 100개씩 나누고 UnprocessedKeys는 유한 횟수만 재시도한다. */
+    /** 본문을 가져온다. 호출자가 100개 이하로 나눠 넘기며, UnprocessedKeys는 유한 횟수만 재시도한다. */
     private fun batchGetBodies(owner: IdentityUserId, ids: List<UUID>): Map<UUID, Map<String, AttributeValue>> {
         val bodies = HashMap<UUID, Map<String, AttributeValue>>()
         for (chunk in ids.distinct().chunked(BATCH_LIMIT)) {
@@ -233,7 +241,9 @@ class DynamoDbJournalReadStore(
 
     companion object {
         private const val BATCH_LIMIT = 100
-        private const val MIN_QUERY_LIMIT = 100
+        private const val INDEX_QUERY_LIMIT = 100
+        /** 본문 BatchGetItem 한 번의 최소 키 수. 1개씩 읽으면 삭제가 많을 때 왕복이 폭증한다. */
+        private const val MIN_BODY_BATCH = 25
         private const val RETRY_BACKOFF_MILLIS = 20L
         private const val OCC_PREFIX = "OCC#"
         private const val ATTR_SK_NAME = "sk"
