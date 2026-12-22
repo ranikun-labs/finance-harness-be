@@ -36,6 +36,7 @@ JDBC 구현이 기준이고, DynamoDB 구현은 `JournalReadStoreContractTests`�
 
 ## 켜기 전 남은 조건
 1. 조회 경로만 DynamoDB로 바뀌었다. 수정·삭제·회고·삭제 목록(`deletedList`)은 아직 PostgreSQL을 읽는다. 이 경로들이 옮겨지기 전에는 켜지 않는다. 켜면 DynamoDB에 있는 저널이 다른 경로에서 보이지 않는다.
+   - 삭제 목록은 저장소 포트(`JournalDeletedListPort`)로 분리했고 구현은 PostgreSQL뿐이다. 조회 스위치를 켜도 삭제 목록은 PostgreSQL을 읽는다. DynamoDB 키는 아직 정하지 않았다.
    - 회고는 저장소 포트(`JournalRetrospectivePort`)로 분리했고 구현은 PostgreSQL뿐이다. DynamoDB 키 설계는 아직 정하지 않았다.
 2. 시각 수정이 생기면 목록 항목 `OCC#...`를 함께 다시 써야 한다(삭제 후 쓰기, 한 트랜잭션). 현재는 수정 경로가 없다.
 3. 삭제 시 목록 항목 제거는 수정·삭제 전환 단계의 몫이다. 현재는 본문 `deletedAt`으로만 제외하므로, 삭제 항목이 많으면 한 번에 읽는 양이 늘어난다.

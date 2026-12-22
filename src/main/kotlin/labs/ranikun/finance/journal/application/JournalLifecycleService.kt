@@ -1,7 +1,6 @@
 package labs.ranikun.finance.journal.application
 
 import labs.ranikun.finance.identity.application.CurrentUserPort
-import org.springframework.jdbc.core.JdbcTemplate
 import org.springframework.stereotype.Service
 import org.springframework.transaction.annotation.Transactional
 import java.util.UUID
@@ -13,8 +12,7 @@ class JournalDeletedException(val journalId: UUID, val revision: Long) : Illegal
 class JournalLifecycleService(
     private val currentUserPort: CurrentUserPort,
     private val mutations: JournalMutationUnitPort,
-    // 삭제 목록 조회(deletedList)만 쓴다. 이 경로는 아직 포트로 옮기지 않았다.
-    private val jdbc: JdbcTemplate,
+    private val deletedJournals: JournalDeletedListPort,
 ) {
     @Transactional
     fun transition(id: UUID, request: Map<String, Any?>, restore: Boolean): JournalLifecycleState {
@@ -35,10 +33,19 @@ class JournalLifecycleService(
     }
 
     fun deletedList(): Map<String, Any> {
-        val rows = jdbc.query("SELECT id,type,revision,deleted_at FROM journals WHERE identity_user_id=? AND deleted_at IS NOT NULL ORDER BY deleted_at DESC,id DESC LIMIT 101",
-            { rs, _ -> mapOf<String, Any>("journalId" to rs.getObject("id", UUID::class.java).toString(),
-                "type" to rs.getString("type"), "revision" to rs.getLong("revision"),
-                "deletedAt" to rs.getTimestamp("deleted_at").toInstant().toString()) }, currentUserPort.currentUserId().value)
-        return mapOf("items" to rows.take(100), "hasMore" to (rows.size > 100))
+        val rows = deletedJournals.findDeleted(currentUserPort.currentUserId(), DELETED_LIST_LIMIT + 1)
+        val items = rows.take(DELETED_LIST_LIMIT).map {
+            mapOf<String, Any>(
+                "journalId" to it.journalId.toString(),
+                "type" to it.type,
+                "revision" to it.revision,
+                "deletedAt" to it.deletedAt.toString(),
+            )
+        }
+        return mapOf("items" to items, "hasMore" to (rows.size > DELETED_LIST_LIMIT))
+    }
+
+    private companion object {
+        const val DELETED_LIST_LIMIT = 100
     }
 }
