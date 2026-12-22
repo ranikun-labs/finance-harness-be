@@ -131,6 +131,57 @@ class DynamoDbJournalMutationUnitPortContractTests : JournalMutationUnitPortCont
         assertThat(stored(id).revision).isEqualTo(applied.toLong())
     }
 
+    @Test
+    fun editLosesToADeleteCommittedJustBeforeItsWrite() {
+        store.seedActive(owner, id, content, 0)
+        store.beforeNextWrite { assertApplied(1, transition(owner, 0, JournalLifecycleTarget.DELETED)) }
+
+        assertThat(edit(0)).isEqualTo(JournalEditUnitResult.NotFound)
+
+        assertThat(stored(id)).isEqualTo(StoredJournal(1, true, content))
+    }
+
+    @Test
+    fun deleteLosesToAnEditCommittedJustBeforeItsWrite() {
+        store.seedActive(owner, id, content, 0)
+        store.beforeNextWrite { assertThat(edit(0)).isEqualTo(JournalEditUnitResult.Applied(1)) }
+
+        assertThat(transition(owner, 0, JournalLifecycleTarget.DELETED)).isEqualTo(JournalTransitionUnitResult.RevisionConflict)
+
+        assertThat(stored(id)).isEqualTo(StoredJournal(1, false, content.copy(title = "edited-0")))
+    }
+
+    @Test
+    fun staleDeleteCannotUndoADeleteAndRestoreCommittedJustBeforeItsWrite() {
+        store.seedActive(owner, id, content, 0)
+        store.beforeNextWrite {
+            assertApplied(1, transition(owner, 0, JournalLifecycleTarget.DELETED))
+            assertApplied(2, transition(owner, 1, JournalLifecycleTarget.ACTIVE))
+        }
+
+        assertThat(transition(owner, 0, JournalLifecycleTarget.DELETED)).isEqualTo(JournalTransitionUnitResult.RevisionConflict)
+
+        assertThat(stored(id)).isEqualTo(StoredJournal(2, false, content))
+    }
+
+    @Test
+    fun staleRestoreCannotReviveAJournalDeletedAgainJustBeforeItsWrite() {
+        store.seedActive(owner, id, content, 0)
+        assertApplied(1, transition(owner, 0, JournalLifecycleTarget.DELETED))
+        store.beforeNextWrite {
+            assertApplied(2, transition(owner, 1, JournalLifecycleTarget.ACTIVE))
+            assertApplied(3, transition(owner, 2, JournalLifecycleTarget.DELETED))
+        }
+
+        assertThat(transition(owner, 1, JournalLifecycleTarget.ACTIVE)).isEqualTo(JournalTransitionUnitResult.RevisionConflict)
+
+        assertThat(stored(id)).isEqualTo(StoredJournal(3, true, content))
+    }
+
+    private fun assertApplied(revision: Long, result: JournalTransitionUnitResult) {
+        assertThat(result).isEqualTo(JournalTransitionUnitResult.Applied(revision))
+    }
+
     /** 방금 읽은 리비전으로 수정·삭제·복구 중 하나를 시도한다. 적용됐으면 true. */
     private fun mutateOnce(turn: Int): Boolean {
         val current = stored(id)

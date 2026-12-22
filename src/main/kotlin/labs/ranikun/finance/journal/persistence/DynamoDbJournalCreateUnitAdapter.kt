@@ -59,10 +59,9 @@ const val JOURNAL_CREATE_UNIT_DYNAMODB_ENABLED = "enabled"
  * 민감 필드: reasoning·keyContent·openQuestions는 평문으로 저장한다. PostgreSQL 기존 저장 수준과 같고,
  * 암호화는 이번 범위 밖이다(RPL-424 별도 설계).
  *
- * 회고는 아직 PostgreSQL에만 있다(조회와 수정·삭제·복구는 각각 별도 스위치). 따라서 이 어댑터는 명시 플래그가 켜졌을 때만 등록되며,
- * 기본값은 꺼짐이다. 동시 패자 복구([labs.ranikun.finance.journal.application.JournalIdempotencyRecovery])는
- * [requireActiveForReplay]로 이 저장소를 확인한다. 회고가 전환되기 전에는 운영·DEV에서 켜지 않는다.
- * `store=dynamodb`와 함께 쓰여야 하며, DynamoDbClient 빈이 없으면 기동이 실패한다(fail-fast).
+ * 이 어댑터는 명시 플래그가 켜졌을 때만 등록되며 기본값은 꺼짐이다. 저널 DynamoDB 스위치는 모두 함께만 켤 수 있다
+ * ([JournalDynamoDbSwitchGuard]). 동시 패자 복구([labs.ranikun.finance.journal.application.JournalIdempotencyRecovery])는
+ * [requireActiveForReplay]로 이 저장소를 확인한다. 운영·DEV에서는 켜지 않는다.
  */
 @Component
 @ConditionalOnProperty(prefix = JOURNAL_CREATE_UNIT_DYNAMODB_PREFIX, name = [JOURNAL_CREATE_UNIT_DYNAMODB_ENABLED], havingValue = "true")
@@ -103,6 +102,8 @@ class DynamoDbJournalCreateUnitAdapter(
                 TransactWriteItem.builder().put(putIfAbsent(idempotencyItem)).build(),
                 TransactWriteItem.builder().put(putIfAbsent(listItem)).build(),
             )
+            // 저장된 뒤 응답만 유실돼 SDK가 다시 보내도 자기 기록을 다른 요청의 승자로 오해하지 않게 한다.
+            .clientRequestToken(UUID.randomUUID().toString())
             .build()
         try {
             client.transactWriteItems(transaction)
