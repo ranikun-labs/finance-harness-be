@@ -164,14 +164,17 @@ internal fun translateDynamoDbFailure(
 ): DataAccessException {
     val code = (exception as? AwsServiceException)?.awsErrorDetails()?.errorCode() ?: "SDK_CLIENT"
     val message = "$subject DynamoDB $operationName failed (code=$code)."
-    val throttled = exception is ProvisionedThroughputExceededException ||
-        code in THROTTLING_CODES ||
-        (exception as? AwsServiceException)?.isThrottlingException == true
-    return if (throttled) {
+    return if (isDynamoDbThrottling(exception)) {
         TransientDataAccessResourceException(message)
     } else {
         DataAccessResourceFailureException(message)
     }
 }
+
+internal fun isDynamoDbThrottling(failure: Throwable): Boolean =
+    failure is AwsServiceException &&
+        (failure is ProvisionedThroughputExceededException ||
+            failure.awsErrorDetails()?.errorCode() in THROTTLING_CODES ||
+            failure.isThrottlingException)
 
 private val THROTTLING_CODES = setOf("ThrottlingException", "ProvisionedThroughputExceededException", "RequestLimitExceeded")

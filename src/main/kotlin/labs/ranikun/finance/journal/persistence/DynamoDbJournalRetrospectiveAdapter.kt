@@ -65,15 +65,11 @@ class DynamoDbJournalRetrospectiveAdapter(
     private val client: DynamoDbClient,
     private val properties: JournalIdempotencyDynamoDbProperties,
     private val clock: Clock,
+    private val metrics: DynamoDbJournalMetrics = DynamoDbJournalMetrics.none(),
 ) : JournalRetrospectivePort {
 
-    override fun append(request: JournalRetrospectiveAppendRequest): JournalRetrospectiveAppendResult {
-        for (round in 1..DynamoDbConflictRetry.MAX_ATTEMPTS) {
-            tryAppend(request)?.let { return it }
-            DynamoDbConflictRetry.pauseAfter(round)
-        }
-        throw TransientDataAccessResourceException("$SUBJECT DynamoDB append kept conflicting with other writes.")
-    }
+    override fun append(request: JournalRetrospectiveAppendRequest): JournalRetrospectiveAppendResult =
+        DynamoDbConflictRetry.untilSettled(SUBJECT, "append", metrics) { tryAppend(request) }
 
     override fun list(owner: IdentityUserId, journalId: UUID, limit: Int): List<JournalRetrospective>? {
         activeJournal(owner, journalId, "list") ?: return null

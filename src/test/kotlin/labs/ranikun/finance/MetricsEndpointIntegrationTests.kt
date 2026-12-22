@@ -82,6 +82,8 @@ class MetricsEndpointIntegrationTests {
             .doesNotContain(sensitivePath)
             .doesNotContain("account-54981023")
             .doesNotContain("SELECT 1")
+            // 기본(PostgreSQL) 모드에는 DynamoDB 지표가 없다.
+            .doesNotContain("ranikun_dynamodb", "ranikun_journal_idempotency")
         assertThat(metrics.lineSequence().count { it.startsWith("hikaricp_connections_active{") }).isEqualTo(1)
         assertPositiveSample(metrics, "ranikun_db_query_duration_seconds_count{", "operation=\"execute\"")
         assertPositiveSample(metrics, "ranikun_db_query_duration_seconds_count{", "operation=\"query\"")

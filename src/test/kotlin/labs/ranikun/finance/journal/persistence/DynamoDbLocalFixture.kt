@@ -43,9 +43,9 @@ object DynamoDbLocalFixture {
         .region(Region.US_EAST_1)
         .credentialsProvider(StaticCredentialsProvider.create(AwsBasicCredentials.create("local", "local")))
 
-    /** 전송 과정에 끼어드는 [interceptor]를 붙인 별도 클라이언트. SDK 자동 재시도까지 실제로 돈다. 호출자가 닫는다. */
-    fun newClientWith(interceptor: ExecutionInterceptor): DynamoDbClient =
-        localClientBuilder().overrideConfiguration { it.addExecutionInterceptor(interceptor) }.build()
+    /** 전송 과정에 끼어드는 [interceptors]를 붙인 별도 클라이언트. SDK 자동 재시도까지 실제로 돈다. 호출자가 닫는다. */
+    fun newClientWith(vararg interceptors: ExecutionInterceptor): DynamoDbClient =
+        localClientBuilder().overrideConfiguration { config -> interceptors.forEach { config.addExecutionInterceptor(it) } }.build()
 
     /** 테스트마다 새 테이블을 만들고 이름을 돌려준다. 같은 테이블로 어댑터와 원시 항목 조회를 함께 쓸 때 쓴다. */
     fun newTableName(): String {

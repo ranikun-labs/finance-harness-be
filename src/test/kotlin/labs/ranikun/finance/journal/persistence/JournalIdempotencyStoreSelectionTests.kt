@@ -76,6 +76,7 @@ class JournalIdempotencyStoreSelectionTests {
             assertThat(context).hasBean("jpaJournalIdempotencyRepositoryAdapter")
             assertThat(context).doesNotHaveBean("dynamoDbJournalIdempotencyRepositoryAdapter")
             assertThat(context).doesNotHaveBean(DynamoDbClient::class.java)
+            assertThat(context).doesNotHaveBean(DynamoDbJournalMetrics::class.java)
             assertThat(context.getBean(JournalIdempotencyRepository::class.java))
                 .isInstanceOf(JpaJournalIdempotencyRepositoryAdapter::class.java)
         }
@@ -95,6 +96,9 @@ class JournalIdempotencyStoreSelectionTests {
         runner.withPropertyValues(*dynamoProperties, "spring.profiles.active=test").run { context ->
             assertThat(context).hasNotFailed()
             assertThat(context).hasSingleBean(DynamoDbClient::class.java)
+            val client = context.getBean(DynamoDbClient::class.java)
+            assertThat(client.serviceClientConfiguration().overrideConfiguration().executionInterceptors())
+                .contains(context.getBean(DynamoDbJournalMetrics::class.java))
             assertThat(context.getBean(JournalIdempotencyRepository::class.java))
                 .isInstanceOf(DynamoDbJournalIdempotencyRepositoryAdapter::class.java)
             assertThat(context).doesNotHaveBean("jpaJournalIdempotencyRepositoryAdapter")
