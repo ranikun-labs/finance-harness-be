@@ -10,14 +10,14 @@ import java.util.UUID
 
 /**
  * [JournalReadStore] 포트 계약 테스트.
- * 구현체(현재 JDBC 어댑터, 향후 DynamoDB 구현)는 이 추상 클래스를 상속해 같은 규칙을 통과해야 한다.
+ * 구현체(JDBC 어댑터, DynamoDB 구현)는 이 추상 클래스를 상속해 같은 규칙을 통과해야 한다.
  * 조회 경로에는 금액·수량·통화 필드가 없다(저장 안 함). 이후 가격·수량이 추가되면 10진 정밀도 계약을 여기에 더한다.
  */
 abstract class JournalReadStoreContractTests {
 
     protected abstract val store: JournalReadStore
 
-    /** 구현체 저장소에 투자 일지를 직접 심는다(포트 밖 경로). */
+    /** 구현체 저장소에 투자 일지를 심는다(포트 밖 경로). DynamoDB 구현은 생성 포트로 실제 저장한다. */
     protected abstract fun seedInvestment(owner: String, id: UUID, occurredAt: Instant, assetName: String = "삼성전자")
 
     protected abstract fun seedStudy(owner: String, id: UUID, occurredAt: Instant, title: String, questions: List<String>)
@@ -114,5 +114,54 @@ abstract class JournalReadStoreContractTests {
 
         assertThat(page1.map { it.journalId }).containsExactly(id(42))
         assertThat(page2.map { it.journalId }).containsExactly(id(41))
+    }
+
+    @Test
+    fun foreignOwnersCursorNeverExposesOtherOwnersJournals() {
+        seedInvestment("contract-user-a", id(50), t0.plusSeconds(10))
+        seedInvestment("contract-user-b", id(51), t0.plusSeconds(20))
+        seedInvestment("contract-user-b", id(52), t0.plusSeconds(5))
+        val aCursorItem = store.findList(a, null, 1).single()
+        val foreignCursor = JournalCursor(1, aCursorItem.occurredAtUtc, aCursorItem.journalId)
+
+        val rows = store.findList(b, foreignCursor, 10).map { it.journalId }
+
+        assertThat(rows).containsExactly(id(52))
+    }
+
+    @Test
+    fun walkingAllPagesHasNoGapOrDuplicateIncludingHighBitIdsAndMicrosecondTimes() {
+        val sameInstant = t0.plusNanos(123_456_000)
+        val highBit = UUID.fromString("f0000000-0000-7000-8000-000000000001")
+        seedInvestment("contract-user-a", id(60), sameInstant)
+        seedInvestment("contract-user-a", highBit, sameInstant)
+        seedInvestment("contract-user-a", id(61), sameInstant)
+        seedInvestment("contract-user-a", id(62), t0.plusNanos(123_457_000))
+        seedInvestment("contract-user-a", id(63), sameInstant.minusNanos(1_000))
+
+        val walked = mutableListOf<UUID>()
+        var cursor: JournalCursor? = null
+        while (true) {
+            val page = store.findList(a, cursor, 2)
+            if (page.isEmpty()) break
+            walked += page.map { it.journalId }
+            val last = page.last()
+            cursor = JournalCursor(1, last.occurredAtUtc, last.journalId)
+        }
+
+        // 시각 내림차순, 같은 시각은 id 내림차순(PostgreSQL uuid 바이트 순서와 같다. 최상위 비트가 1인 id 포함).
+        assertThat(walked).containsExactly(id(62), highBit, id(61), id(60), id(63))
+    }
+
+    @Test
+    fun deletedItemsDoNotShortenPagesOrHideLiveOnes() {
+        (70..74).forEach { seedInvestment("contract-user-a", id(it), t0.plusSeconds(it.toLong())) }
+        (70..74).forEach { softDelete(id(it)) }
+        seedInvestment("contract-user-a", id(75), t0.plusSeconds(1))
+        seedInvestment("contract-user-a", id(76), t0)
+
+        val rows = store.findList(a, null, 2).map { it.journalId }
+
+        assertThat(rows).containsExactly(id(75), id(76))
     }
 }
