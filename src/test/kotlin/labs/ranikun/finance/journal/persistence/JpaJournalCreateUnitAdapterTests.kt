@@ -5,8 +5,9 @@ import labs.ranikun.finance.journal.application.JOURNAL_CREATE_OPERATION
 import labs.ranikun.finance.journal.application.JournalCreateCommand
 import labs.ranikun.finance.journal.application.JournalCreateUnitRequest
 import labs.ranikun.finance.journal.application.JournalCreateUnitResult
+import labs.ranikun.finance.journal.application.JournalDeletedException
 import labs.ranikun.finance.journal.application.JournalIdGenerator
-import labs.ranikun.finance.journal.application.JournalLifecycleService
+import labs.ranikun.finance.journal.application.JournalNotFoundException
 import labs.ranikun.finance.journal.application.JournalStore
 import labs.ranikun.finance.journal.application.ResolvedJournalTime
 import labs.ranikun.finance.journal.domain.JournalAction
@@ -15,7 +16,8 @@ import labs.ranikun.finance.journal.domain.JournalIdempotencyRepository
 import org.assertj.core.api.Assertions.assertThat
 import org.assertj.core.api.Assertions.assertThatThrownBy
 import org.junit.jupiter.api.Test
-import org.mockito.Mockito
+import org.springframework.jdbc.core.JdbcTemplate
+import java.sql.Timestamp
 import java.time.Clock
 import java.time.Instant
 import java.time.LocalDateTime
@@ -44,12 +46,14 @@ class JpaJournalCreateUnitAdapterTests {
         ),
     )
 
+    private val activeRow = mapOf<String, Any?>("revision" to 0L, "deleted_at" to null)
+
     @Test
     fun newRequestCreatesJournalAndRecordAndReturnsCreated() {
         val journalStore = RecordingJournalStore()
         val idempotencyStore = RecordingIdempotencyStore(null)
-        val lifecycle = Mockito.mock(JournalLifecycleService::class.java)
-        val adapter = adapter(RecordingJournalIdGenerator(journalId), journalStore, idempotencyStore, lifecycle)
+        val jdbc = RecordingJdbcTemplate(activeRow)
+        val adapter = adapter(RecordingJournalIdGenerator(journalId), journalStore, idempotencyStore, jdbc)
 
         val result = adapter.create(request(fingerprint))
 
@@ -61,7 +65,7 @@ class JpaJournalCreateUnitAdapterTests {
         assertThat(idempotencyStore.savedOperation).isEqualTo(JOURNAL_CREATE_OPERATION)
         assertThat(idempotencyStore.savedFingerprint).isEqualTo(fingerprint)
         assertThat(idempotencyStore.savedJournalId).isEqualTo(journalId)
-        Mockito.verifyNoInteractions(lifecycle)
+        assertThat(jdbc.queries).isEmpty()
     }
 
     @Test
@@ -69,8 +73,8 @@ class JpaJournalCreateUnitAdapterTests {
         val journalStore = RecordingJournalStore()
         val idempotencyStore = RecordingIdempotencyStore(JournalIdempotencyRecord(fingerprint, journalId))
         val generator = RecordingJournalIdGenerator()
-        val lifecycle = Mockito.mock(JournalLifecycleService::class.java)
-        val adapter = adapter(generator, journalStore, idempotencyStore, lifecycle)
+        val jdbc = RecordingJdbcTemplate(activeRow)
+        val adapter = adapter(generator, journalStore, idempotencyStore, jdbc)
 
         val result = adapter.create(request(fingerprint))
 
@@ -78,14 +82,14 @@ class JpaJournalCreateUnitAdapterTests {
         assertThat(generator.calls).isZero()
         assertThat(journalStore.calls).isZero()
         assertThat(idempotencyStore.saveCalls).isZero()
-        Mockito.verify(lifecycle).requireActiveForReplay(owner, journalId)
+        assertThat(jdbc.queries).containsExactly(listOf(journalId, owner.value))
     }
 
     @Test
     fun differentFingerprintReturnsConflictWithoutExposingExistingJournalId() {
         val journalStore = RecordingJournalStore()
         val idempotencyStore = RecordingIdempotencyStore(JournalIdempotencyRecord(fingerprint, journalId))
-        val adapter = adapter(RecordingJournalIdGenerator(), journalStore, idempotencyStore, Mockito.mock(JournalLifecycleService::class.java))
+        val adapter = adapter(RecordingJournalIdGenerator(), journalStore, idempotencyStore, RecordingJdbcTemplate(activeRow))
 
         val result = adapter.create(request("v1:sha256:${"b".repeat(64)}"))
 
@@ -96,16 +100,31 @@ class JpaJournalCreateUnitAdapterTests {
 
     @Test
     fun replayOfDeletedJournalFailsInsteadOfReturningIt() {
-        val lifecycle = Mockito.mock(JournalLifecycleService::class.java)
-        Mockito.doThrow(IllegalStateException("deleted")).`when`(lifecycle).requireActiveForReplay(owner, journalId)
+        val jdbc = RecordingJdbcTemplate(mapOf("revision" to 3L, "deleted_at" to Timestamp.from(Instant.EPOCH)))
         val adapter = adapter(
             RecordingJournalIdGenerator(),
             RecordingJournalStore(),
             RecordingIdempotencyStore(JournalIdempotencyRecord(fingerprint, journalId)),
-            lifecycle,
+            jdbc,
         )
 
-        assertThatThrownBy { adapter.create(request(fingerprint)) }.isInstanceOf(IllegalStateException::class.java)
+        assertThatThrownBy { adapter.create(request(fingerprint)) }
+            .isInstanceOfSatisfying(JournalDeletedException::class.java) {
+                assertThat(it.journalId).isEqualTo(journalId)
+                assertThat(it.revision).isEqualTo(3L)
+            }
+    }
+
+    @Test
+    fun replayOfMissingJournalFailsAsNotFound() {
+        val adapter = adapter(
+            RecordingJournalIdGenerator(),
+            RecordingJournalStore(),
+            RecordingIdempotencyStore(JournalIdempotencyRecord(fingerprint, journalId)),
+            RecordingJdbcTemplate(null),
+        )
+
+        assertThatThrownBy { adapter.create(request(fingerprint)) }.isInstanceOf(JournalNotFoundException::class.java)
     }
 
     private fun request(fingerprint: String) = JournalCreateUnitRequest(
@@ -119,14 +138,24 @@ class JpaJournalCreateUnitAdapterTests {
         generator: JournalIdGenerator,
         journalStore: JournalStore,
         idempotencyStore: JournalIdempotencyRepository,
-        lifecycle: JournalLifecycleService,
+        jdbc: JdbcTemplate,
     ) = JpaJournalCreateUnitAdapter(
         journalIdGenerator = generator,
         journalStore = journalStore,
         idempotencyStore = idempotencyStore,
         clock = Clock.fixed(Instant.parse("2026-08-12T05:31:00Z"), ZoneOffset.UTC),
-        lifecycle = lifecycle,
+        jdbc = jdbc,
     )
+
+    /** 재생 확인이 읽는 저널 행만 흉내 낸다. 조회 인자를 기록한다. */
+    private class RecordingJdbcTemplate(private val row: Map<String, Any?>?) : JdbcTemplate() {
+        val queries = mutableListOf<List<Any?>>()
+
+        override fun queryForList(sql: String, vararg args: Any?): List<Map<String, Any?>> {
+            queries += args.toList()
+            return listOfNotNull(row)
+        }
+    }
 
     private class RecordingJournalIdGenerator(
         private val id: UUID = UUID.fromString("0190e8f0-8a00-7000-8000-000000000002"),

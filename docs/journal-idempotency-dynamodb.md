@@ -19,8 +19,8 @@ PostgreSQL(JPA)이 기준 구현으로 남고, 두 어댑터는 같은 포트 �
 그래서 `store=dynamodb`에서는 생성 단위 포트 빈이 없어 생성 서비스 기동이 실패한다(fail-fast, 기본 동작).
 - 저널 생성 단위(create unit) 포트: `JournalCreateUnitPort`, JPA 구현(`JpaJournalCreateUnitAdapter`), DynamoDB 구현(`DynamoDbJournalCreateUnitAdapter`)이 있다.
 - DynamoDB 생성 단위 구현은 `finance.journal.create-unit.dynamodb.enabled=true`라는 **별도 명시 플래그** 뒤에만 등록된다. 기본값은 꺼짐이다.
-- 아직 켜면 안 되는 이유: 수정·삭제·회고와 삭제 목록이 PostgreSQL을 읽는다(조회는 별도 스위치로 DynamoDB를 고를 수 있다). 또 동시 패자 복구(`JournalIdempotencyRecovery`)가 PostgreSQL 잠금(`lifecycle`)을 거친다.
-  DynamoDB로 만든 저널은 PostgreSQL에 없으므로 복구 경로가 404가 된다. 이 두 경로가 DynamoDB로 옮겨지기 전에는 운영·DEV에서 켜지 않는다.
+- 아직 켜면 안 되는 이유: 수정·삭제·회고와 삭제 목록이 PostgreSQL을 읽는다(조회는 별도 스위치로 DynamoDB를 고를 수 있다).
+  DynamoDB로 만든 저널은 PostgreSQL에 없으므로 이 경로들에서 보이지 않는다. 이 경로들이 DynamoDB로 옮겨지기 전에는 운영·DEV에서 켜지 않는다.
 - 운영·DEV 프로필 허용은 이 PR에 없다. `store=dynamodb`는 여전히 `local`·`test`에서만 기동된다.
 
 ## 생성 단위 DynamoDB 구현 (RPL-607)
@@ -31,6 +31,7 @@ PostgreSQL(JPA)이 기준 구현으로 남고, 두 어댑터는 같은 포트 �
 
 - 세 Put(본문, 멱등성 기록, 목록 항목 `OCC#`)을 TransactWriteItems 한 번으로 쓴다. 세 항목 모두 `attribute_not_exists(pk)` 조건이다. 셋 다 남거나 셋 다 없다.
 - 쓰기 전 같은 키를 ConsistentRead로 조회한다. 지문이 같으면 Replayed, 다르면 Conflict, 본문에 `deletedAt`이 있으면 `JournalDeletedException`이다.
+- 재생 확인은 포트의 `requireActiveForReplay`다. 생성 재생과 동시 패자 복구(`JournalIdempotencyRecovery`)가 함께 쓴다. PostgreSQL은 행 잠금, DynamoDB는 본문 ConsistentRead로 판정한다. 없는 저널과 남의 저널은 둘 다 `JournalNotFoundException`이다.
 - 취소 사유 해석(항목 0=본문, 1=기록, 2=목록): 기록 `ConditionalCheckFailed`는 동시 패자이므로 `JournalIdempotencyNamespaceViolationException`이다(서비스가 승자를 복구한다).
   본문 `ConditionalCheckFailed`는 journalId 충돌이다(일반 실패). `TransactionConflict`는 승자가 보이면 패자, 아니면 일시 실패다. `ThrottlingError`는 일시 실패다.
 - 항목 크기: 본문 최대는 `JournalConstraints`(reasoning 4000자, keyContent 6000자, 질문 10개×500자)로 약 수십 KB라 400KB 한도 안에 든다.
@@ -40,7 +41,7 @@ PostgreSQL(JPA)이 기준 구현으로 남고, 두 어댑터는 같은 포트 �
 - JPA 쪽 보강: `JpaJournalStore`는 같은 journalId 행이 있으면 `save`(merge)가 덮어쓰지 않도록 먼저 확인해 실패시킨다(트랜잭션 롤백).
 
 ## 공통 계약 시험
-- `JournalCreateUnitPortContractTests`(추상): 신규 생성, 같은 요청 재생, 지문 다른 충돌, 삭제된 저널 재생 예외, 중간 실패 시 둘 다 없음, 동시 생성 1승(패자는 예외 또는 Replayed, 재시도는 승자로 수렴).
+- `JournalCreateUnitPortContractTests`(추상): 신규 생성, 같은 요청 재생, 지문 다른 충돌, 삭제된 저널 재생 예외, 재생 확인(활성·삭제·없음·남의 저널)과 패자 복구, 중간 실패 시 둘 다 없음, 동시 생성 1승(패자는 예외 또는 Replayed, 재시도는 승자로 수렴).
 - `JpaJournalCreateUnitPortContractIntegrationTests`: PostgreSQL(Testcontainers).
 - `DynamoDbJournalCreateUnitPortContractTests`: DynamoDB Local(Testcontainers).
 - `DynamoDbJournalCreateUnitAdapterMappingTests`: Docker 없이 모의 클라이언트로 취소 사유 해석과 재생 판정만 확인한다.

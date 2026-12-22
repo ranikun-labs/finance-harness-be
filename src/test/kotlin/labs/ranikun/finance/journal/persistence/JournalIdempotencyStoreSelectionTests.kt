@@ -6,13 +6,13 @@ import labs.ranikun.finance.journal.application.JournalCreateUnitPort
 import labs.ranikun.finance.journal.application.JournalIdGenerator
 import labs.ranikun.finance.journal.application.JournalIdempotencyConstraintViolationDetector
 import labs.ranikun.finance.journal.application.JournalIdempotencyRecovery
-import labs.ranikun.finance.journal.application.JournalLifecycleService
 import labs.ranikun.finance.journal.application.JournalStore
 import labs.ranikun.finance.journal.domain.JournalIdempotencyRepository
 import org.assertj.core.api.Assertions.assertThat
 import org.junit.jupiter.api.Test
 import org.mockito.Mockito
 import org.springframework.boot.test.context.runner.ApplicationContextRunner
+import org.springframework.jdbc.core.JdbcTemplate
 import software.amazon.awssdk.services.dynamodb.DynamoDbClient
 import labs.ranikun.finance.journal.application.JournalCreateFingerprint
 import java.time.Clock
@@ -38,7 +38,7 @@ class JournalIdempotencyStoreSelectionTests {
         .withUserConfiguration(JpaJournalCreateUnitAdapter::class.java)
         .withBean(JournalIdGenerator::class.java, { Mockito.mock(JournalIdGenerator::class.java) })
         .withBean(JournalStore::class.java, { Mockito.mock(JournalStore::class.java) })
-        .withBean(JournalLifecycleService::class.java, { Mockito.mock(JournalLifecycleService::class.java) })
+        .withBean(JdbcTemplate::class.java, { Mockito.mock(JdbcTemplate::class.java) })
         .withBean(Clock::class.java, { Clock.systemUTC() })
 
     /** 생성 서비스까지 조립해 포트 빈 유무가 기동 결과로 드러나게 하는 runner. */

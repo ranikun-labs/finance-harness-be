@@ -8,6 +8,7 @@ import labs.ranikun.finance.journal.application.JournalCreateUnitRequest
 import labs.ranikun.finance.journal.application.JournalCreateUnitResult
 import labs.ranikun.finance.journal.application.JournalDeletedException
 import labs.ranikun.finance.journal.application.JournalIdGenerator
+import labs.ranikun.finance.journal.application.JournalNotFoundException
 import labs.ranikun.finance.journal.domain.JournalIdempotencyRecord
 import labs.ranikun.finance.journal.domain.JournalType
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty
@@ -59,8 +60,8 @@ const val JOURNAL_CREATE_UNIT_DYNAMODB_ENABLED = "enabled"
  * 암호화는 이번 범위 밖이다(RPL-424 별도 설계).
  *
  * 수정·삭제·회고와 삭제 목록은 아직 PostgreSQL을 읽는다(조회는 별도 스위치). 따라서 이 어댑터는 명시 플래그가 켜졌을 때만 등록되며,
- * 기본값은 꺼짐이다. 플래그를 켠 상태의 동시 패자 복구는 [labs.ranikun.finance.journal.application.JournalIdempotencyRecovery]가
- * PostgreSQL 잠금을 거치므로 그 경로가 전환되기 전에는 운영·DEV에서 켜지 않는다.
+ * 기본값은 꺼짐이다. 동시 패자 복구([labs.ranikun.finance.journal.application.JournalIdempotencyRecovery])는
+ * [requireActiveForReplay]로 이 저장소를 확인한다. 위 경로들이 전환되기 전에는 운영·DEV에서 켜지 않는다.
  * `store=dynamodb`와 함께 쓰여야 하며, DynamoDbClient 빈이 없으면 기동이 실패한다(fail-fast).
  */
 @Component
@@ -79,7 +80,7 @@ class DynamoDbJournalCreateUnitAdapter(
             if (existing.requestFingerprint != request.requestFingerprint) {
                 return JournalCreateUnitResult.Conflict
             }
-            requireActive(owner, existing.journalId)
+            requireActiveForReplay(owner, existing.journalId)
             return JournalCreateUnitResult.Replayed(existing.journalId)
         }
 
@@ -132,8 +133,8 @@ class DynamoDbJournalCreateUnitAdapter(
         )
     }
 
-    /** 재생 전에 본문 항목을 확인한다. 삭제 표시가 있으면 재생하지 않고 예외로 알린다. */
-    private fun requireActive(owner: IdentityUserId, journalId: UUID) {
+    /** 본문 항목을 ConsistentRead로 확인한다. 잠금은 없으며, 확인 뒤에 커밋된 삭제는 재생 뒤에 일어난 삭제로 본다. */
+    override fun requireActiveForReplay(owner: IdentityUserId, journalId: UUID) {
         val item = try {
             client.getItem(
                 GetItemRequest.builder()
@@ -146,8 +147,8 @@ class DynamoDbJournalCreateUnitAdapter(
             throw translateDynamoDbFailure("replay", exception)
         }
         if (item.isNullOrEmpty()) {
-            // 멱등성 기록은 있는데 본문이 없다. 세 항목은 한 트랜잭션으로만 쓰이므로 정상 경로에서는 일어나지 않는다.
-            throw IllegalStateException("Journal create record points to a missing journal body.")
+            // 없는 저널이거나 남의 저널이다. 세 항목은 한 트랜잭션으로만 쓰이므로 재생 경로에서는 정상적으로 일어나지 않는다.
+            throw JournalNotFoundException()
         }
         if (item.containsKey(ATTR_DELETED_AT)) {
             throw JournalDeletedException(journalId, item[ATTR_REVISION]?.n()?.toLong() ?: 0L)

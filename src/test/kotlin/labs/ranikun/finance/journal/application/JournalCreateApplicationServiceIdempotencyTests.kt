@@ -79,13 +79,13 @@ class JournalCreateApplicationServiceIdempotencyTests {
             journalStore = NoOpJournalStore(),
             idempotencyStore = store,
             clock = Clock.fixed(Instant.parse("2026-08-12T05:31:00Z"), ZoneOffset.UTC),
-            lifecycle = org.mockito.Mockito.mock(JournalLifecycleService::class.java),
+            jdbc = org.mockito.Mockito.mock(org.springframework.jdbc.core.JdbcTemplate::class.java),
         )
         return JournalCreateApplicationService(
             currentUserPort = FixedCurrentUserPort(owner),
             journalCreateFingerprint = JournalCreateFingerprint(),
             journalCreateUnitPort = attempt,
-            journalIdempotencyRecovery = JournalIdempotencyRecovery(store, org.mockito.Mockito.mock(JournalLifecycleService::class.java)),
+            journalIdempotencyRecovery = JournalIdempotencyRecovery(store, org.mockito.Mockito.mock(JournalCreateUnitPort::class.java)),
             constraintViolationDetector = JournalIdempotencyConstraintViolationDetector(),
         )
     }

@@ -1,6 +1,7 @@
 package labs.ranikun.finance.journal.persistence
 
 import labs.ranikun.finance.identity.application.IdentityUserId
+import labs.ranikun.finance.journal.application.IdempotencyKeyReusedException
 import labs.ranikun.finance.journal.application.JOURNAL_CREATE_OPERATION
 import labs.ranikun.finance.journal.application.JournalCreateCommand
 import labs.ranikun.finance.journal.application.JournalCreateUnitPort
@@ -8,6 +9,8 @@ import labs.ranikun.finance.journal.application.JournalCreateUnitRequest
 import labs.ranikun.finance.journal.application.JournalCreateUnitResult
 import labs.ranikun.finance.journal.application.JournalDeletedException
 import labs.ranikun.finance.journal.application.JournalIdempotencyConstraintViolationDetector
+import labs.ranikun.finance.journal.application.JournalIdempotencyRecovery
+import labs.ranikun.finance.journal.application.JournalNotFoundException
 import labs.ranikun.finance.journal.application.ResolvedJournalTime
 import labs.ranikun.finance.journal.domain.JournalAction
 import labs.ranikun.finance.journal.domain.JournalIdempotencyRepository
@@ -51,7 +54,7 @@ abstract class JournalCreateUnitPortContractTests {
     /** 기록 쪽 실패가 던지는 예외 타입. 구현이 더 구체적인 예외를 낼 때 하위 클래스가 바꾼다. */
     protected open val recordFailureType: Class<out Throwable> get() = RuntimeException::class.java
 
-    /** 저널을 삭제 상태로 만든다(삭제 기능은 이 PR 범위 밖이므로 구현별 원시 쓰기로 만든다). */
+    /** 저널을 삭제 상태로 만들고 리비전을 1 올린다(삭제 기능은 이 PR 범위 밖이므로 구현별 원시 쓰기로 만든다). */
     protected abstract fun markDeleted(journalId: UUID)
 
     /**
@@ -59,6 +62,9 @@ abstract class JournalCreateUnitPortContractTests {
      * 구현은 같은 키의 기록이 이미 있어 기록 쓰기가 실패하도록 준비하거나, 기록 쓰기 실패를 주입한다.
      */
     protected abstract fun failNextRecordWrite(owner: IdentityUserId, idempotencyKey: String)
+
+    /** 재생 확인을 호출자 트랜잭션 안에서 부른다. 트랜잭션이 없는 구현은 그대로 실행한다. */
+    protected open fun inCallerTransaction(block: () -> Unit) = block()
 
     private val owner = IdentityUserId("tck-user-a")
     private val fingerprint = "v1:sha256:${"a".repeat(64)}"
@@ -117,6 +123,63 @@ abstract class JournalCreateUnitPortContractTests {
 
         assertThatThrownBy { port.create(request("tck-deleted", fingerprint)) }
             .isInstanceOf(JournalDeletedException::class.java)
+    }
+
+    @Test
+    fun replayCheckAcceptsActiveJournal() {
+        setJournalIdSource { firstId }
+        port.create(request("tck-check-active", fingerprint))
+
+        inCallerTransaction { port.requireActiveForReplay(owner, firstId) }
+    }
+
+    @Test
+    fun replayCheckRejectsDeletedJournalWithItsCurrentRevision() {
+        setJournalIdSource { firstId }
+        port.create(request("tck-check-deleted", fingerprint))
+        markDeleted(firstId)
+
+        assertThatThrownBy { inCallerTransaction { port.requireActiveForReplay(owner, firstId) } }
+            .isInstanceOfSatisfying(JournalDeletedException::class.java) {
+                assertThat(it.journalId).isEqualTo(firstId)
+                assertThat(it.revision).isEqualTo(1L)
+            }
+    }
+
+    @Test
+    fun replayCheckHidesMissingAndForeignJournalsTheSameWay() {
+        val stranger = IdentityUserId("tck-user-b")
+        setJournalIdSource { firstId }
+        port.create(request("tck-check-owner", fingerprint))
+
+        assertThatThrownBy { inCallerTransaction { port.requireActiveForReplay(owner, secondId) } }
+            .isInstanceOf(JournalNotFoundException::class.java)
+        assertThatThrownBy { inCallerTransaction { port.requireActiveForReplay(stranger, firstId) } }
+            .isInstanceOf(JournalNotFoundException::class.java)
+
+        // 남의 저널이 삭제됐다는 사실도 드러나지 않는다.
+        markDeleted(firstId)
+        assertThatThrownBy { inCallerTransaction { port.requireActiveForReplay(stranger, firstId) } }
+            .isInstanceOf(JournalNotFoundException::class.java)
+    }
+
+    @Test
+    fun loserRecoveryFindsActiveWinnerAndChecksFingerprintBeforeDeletion() {
+        val recovery = JournalIdempotencyRecovery(idempotency, port)
+        setJournalIdSource { firstId }
+        port.create(request("tck-recovery", fingerprint))
+
+        inCallerTransaction {
+            assertThat(recovery.find(owner, "tck-recovery", fingerprint)?.journalId).isEqualTo(firstId)
+            assertThat(recovery.find(owner, "tck-recovery-none", fingerprint)).isNull()
+        }
+
+        markDeleted(firstId)
+        assertThatThrownBy { inCallerTransaction { recovery.find(owner, "tck-recovery", fingerprint) } }
+            .isInstanceOf(JournalDeletedException::class.java)
+        // 지문이 다르면 삭제 여부보다 키 재사용이 먼저다.
+        assertThatThrownBy { inCallerTransaction { recovery.find(owner, "tck-recovery", otherFingerprint) } }
+            .isInstanceOf(IdempotencyKeyReusedException::class.java)
     }
 
     @Test

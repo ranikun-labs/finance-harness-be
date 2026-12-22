@@ -5,6 +5,9 @@ import labs.ranikun.finance.identity.application.IdentityUserId
 import labs.ranikun.finance.journal.application.JournalCreateUnitPort
 import labs.ranikun.finance.journal.application.JournalIdGenerator
 import labs.ranikun.finance.journal.domain.JournalIdempotencyRepository
+import org.assertj.core.api.Assertions.assertThat
+import org.assertj.core.api.Assertions.assertThatThrownBy
+import org.junit.jupiter.api.Test
 import org.springframework.beans.factory.annotation.Autowired
 import org.springframework.beans.factory.annotation.Qualifier
 import org.springframework.boot.test.context.SpringBootTest
@@ -14,6 +17,11 @@ import org.springframework.context.annotation.Import
 import org.springframework.context.annotation.Primary
 import org.springframework.jdbc.core.JdbcTemplate
 import org.springframework.test.context.ActiveProfiles
+import org.springframework.transaction.IllegalTransactionStateException
+import org.springframework.transaction.PlatformTransactionManager
+import org.springframework.transaction.TransactionDefinition
+import org.springframework.transaction.support.TransactionTemplate
+import java.sql.SQLException
 import java.time.Instant
 import java.util.UUID
 
@@ -40,6 +48,13 @@ class JpaJournalCreateUnitPortContractIntegrationTests : JournalCreateUnitPortCo
 
     @Autowired
     lateinit var recordFailure: ArmedRecordFailure
+
+    @Autowired
+    lateinit var transactionManager: PlatformTransactionManager
+
+    override fun inCallerTransaction(block: () -> Unit) {
+        TransactionTemplate(transactionManager).executeWithoutResult { block() }
+    }
 
     override val port: JournalCreateUnitPort get() = createUnitPort
     override val idempotency: JournalIdempotencyRepository get() = idempotencyRepository
@@ -68,6 +83,44 @@ class JpaJournalCreateUnitPortContractIntegrationTests : JournalCreateUnitPortCo
             "UPDATE journals SET deleted_at = CURRENT_TIMESTAMP, revision = revision + 1 WHERE id = ?",
             journalId,
         )
+    }
+
+    @Test
+    fun replayCheckIsRefusedOutsideATransaction() {
+        assertThatThrownBy { port.requireActiveForReplay(IdentityUserId("tck-user-a"), UUID.randomUUID()) }
+            .isInstanceOf(IllegalTransactionStateException::class.java)
+    }
+
+    @Test
+    fun replayCheckKeepsTheJournalLockedUntilTheCallerTransactionEnds() {
+        val owner = IdentityUserId("tck-user-a")
+        val id = UUID.fromString("0190e8f0-8a00-7000-8000-0000000000e1")
+        jdbcTemplate.update(
+            """
+            INSERT INTO journals (id, identity_user_id, type, occurred_at, occurred_local_at, occurred_time_zone,
+                                  created_at, updated_at, revision)
+            VALUES (?, ?, 'investment', '2026-08-12T05:30:00Z', '2026-08-12T14:30:00', 'Asia/Seoul',
+                    '2026-08-12T05:31:00Z', '2026-08-12T05:31:00Z', 0)
+            """.trimIndent(),
+            id, owner.value,
+        )
+        val otherTransaction = TransactionTemplate(transactionManager).apply {
+            propagationBehavior = TransactionDefinition.PROPAGATION_REQUIRES_NEW
+        }
+        val lockElsewhere = {
+            otherTransaction.executeWithoutResult {
+                jdbcTemplate.queryForList("SELECT id FROM journals WHERE id = ? FOR UPDATE NOWAIT", id)
+            }
+        }
+
+        inCallerTransaction {
+            port.requireActiveForReplay(owner, id)
+            // 55P03: 다른 트랜잭션이 행을 잠그고 있다(lock_not_available).
+            assertThatThrownBy { lockElsewhere() }
+                .rootCause()
+                .isInstanceOfSatisfying(SQLException::class.java) { assertThat(it.sqlState).isEqualTo("55P03") }
+        }
+        lockElsewhere()
     }
 
     class ControllableJournalIdGenerator : JournalIdGenerator {
