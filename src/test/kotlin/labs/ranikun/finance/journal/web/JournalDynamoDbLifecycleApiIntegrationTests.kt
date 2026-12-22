@@ -1,21 +1,22 @@
 package labs.ranikun.finance.journal.web
 
-import labs.ranikun.finance.TestcontainersConfiguration
 import labs.ranikun.finance.identity.application.CurrentUserPort
 import labs.ranikun.finance.identity.application.IdentityUserId
 import labs.ranikun.finance.journal.persistence.DynamoDbLocalFixture
 import org.assertj.core.api.Assertions.assertThat
+import org.flywaydb.core.Flyway
 import org.junit.jupiter.api.Test
 import org.springframework.beans.factory.annotation.Autowired
 import org.springframework.boot.test.context.SpringBootTest
 import org.springframework.boot.test.context.TestConfiguration
 import org.springframework.boot.webmvc.test.autoconfigure.AutoConfigureMockMvc
+import org.springframework.context.ApplicationContext
 import org.springframework.context.annotation.Bean
 import org.springframework.context.annotation.Import
 import org.springframework.context.annotation.Primary
 import org.springframework.http.MediaType
-import org.springframework.jdbc.core.JdbcTemplate
 import org.springframework.mock.web.MockHttpServletResponse
+import org.springframework.jdbc.core.JdbcOperations
 import org.springframework.test.context.ActiveProfiles
 import org.springframework.test.context.DynamicPropertyRegistry
 import org.springframework.test.context.DynamicPropertySource
@@ -24,18 +25,26 @@ import org.springframework.test.web.servlet.request.MockHttpServletRequestBuilde
 import org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get
 import org.springframework.test.web.servlet.request.MockMvcRequestBuilders.patch
 import org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post
+import org.springframework.transaction.TransactionManager
 import software.amazon.awssdk.services.dynamodb.DynamoDbClient
 import tools.jackson.databind.JsonNode
 import tools.jackson.databind.json.JsonMapper
+import java.net.URI
+import java.net.http.HttpClient
+import java.net.http.HttpRequest
+import java.net.http.HttpResponse
+import javax.sql.DataSource
+import jakarta.persistence.EntityManagerFactory
 
 /**
- * 저널 DynamoDB 스위치를 모두 켜고 HTTP로 생성·수정·삭제·삭제 목록·복구·회고를 돌린다(DynamoDB Local).
+ * PostgreSQL 없이 저널 DynamoDB 스위치를 모두 켜고 HTTP로 생성·수정·삭제·삭제 목록·복구·회고를 돌린다(DynamoDB Local).
  * 상태 코드와 응답 모양이 PostgreSQL일 때([labs.ranikun.finance.journal.JournalLifecycleIntegrationTests])와 같고,
  * 사용자 확인은 시험용 포트로 바꾼다. DynamoDB 저장소는 local·test 외의 프로필이 섞이면 기동을 거부하기 때문이다.
- * PostgreSQL 저널 표에는 아무것도 쓰이지 않는지 확인한다.
+ * PostgreSQL 컨테이너도 접속 설정도 주지 않는다. 기동이 되고 관련 빈이 하나도 없는지 확인한다.
  */
 @AutoConfigureMockMvc
 @SpringBootTest(
+    webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT,
     properties = [
         "finance.journal.idempotency.store=dynamodb",
         "finance.journal.create-unit.dynamodb.enabled=true",
@@ -47,7 +56,7 @@ import tools.jackson.databind.json.JsonMapper
         "finance.journal.idempotency.dynamodb.endpoint=http://127.0.0.1:1",
     ],
 )
-@Import(TestcontainersConfiguration::class, JournalDynamoDbLifecycleApiIntegrationTests.LocalClientConfiguration::class)
+@Import(JournalDynamoDbLifecycleApiIntegrationTests.LocalClientConfiguration::class)
 @ActiveProfiles("test")
 class JournalDynamoDbLifecycleApiIntegrationTests {
 
@@ -55,7 +64,7 @@ class JournalDynamoDbLifecycleApiIntegrationTests {
     lateinit var mvc: MockMvc
 
     @Autowired
-    lateinit var jdbc: JdbcTemplate
+    lateinit var context: ApplicationContext
 
     @Autowired
     lateinit var currentUser: SwitchableUser
@@ -63,8 +72,29 @@ class JournalDynamoDbLifecycleApiIntegrationTests {
     private val mapper = JsonMapper.builder().build()
 
     @Test
-    fun editDeleteListAndRestoreKeepTheApiContractWithoutPostgresRows() {
-        val rowsBefore = jdbc.queryForObject("SELECT count(*) FROM journals", Long::class.java)
+    fun startsReadyWithoutAnyPostgresBean() {
+        val postgresTypes = listOf(
+            DataSource::class.java, JdbcOperations::class.java, EntityManagerFactory::class.java,
+            Flyway::class.java, TransactionManager::class.java,
+        )
+        assertThat(postgresTypes).allMatch { context.getBeanNamesForType(it).isEmpty() }
+        assertThat(context.beanDefinitionNames).noneMatch { name ->
+            listOf("jdbcJournal", "jpaJournal", "jdbcStatementDuration", "JpaRepository").any { it in name }
+        }
+
+        // 준비 상태는 실제 테이블을 한 번 읽어 확인한 결과다.
+        for (path in listOf("health", "health/readiness", "health/liveness")) {
+            val url = "http://127.0.0.1:${context.environment.getRequiredProperty("local.management.port")}/actuator/$path"
+            val response = HttpClient.newHttpClient()
+                .send(HttpRequest.newBuilder(URI.create(url)).build(), HttpResponse.BodyHandlers.ofString())
+            assertThat(response.statusCode()).describedAs(path).isEqualTo(200)
+            assertThat(response.body()).contains("\"status\":\"UP\"")
+        }
+        assertThat(context.containsBean("dbHealthIndicator")).isTrue()
+    }
+
+    @Test
+    fun editDeleteListAndRestoreKeepTheApiContract() {
         val created = send(create())
         assertThat(created.status).isEqualTo(201)
         val id = json(created).get("journalId").asString()
@@ -100,12 +130,10 @@ class JournalDynamoDbLifecycleApiIntegrationTests {
         assertThat(json(send(get("/finance/journals"))).get("items").single().get("journalId").asString()).isEqualTo(id)
         assertThat(json(send(get("/finance/journals/deleted"))).get("items").size()).isZero()
         assertThat(json(send(create())).get("journalId").asString()).isEqualTo(id)
-
-        assertThat(jdbc.queryForObject("SELECT count(*) FROM journals", Long::class.java)).isEqualTo(rowsBefore)
     }
 
     @Test
-    fun retrospectivesKeepTheApiContractWithoutPostgresRows() {
+    fun retrospectivesKeepTheApiContract() {
         val owner = "owner-retro"
         val id = json(send(create("dynamo-retro"), owner)).get("journalId").asString()
         val path = "/finance/journals/$id/retrospectives"
@@ -142,8 +170,6 @@ class JournalDynamoDbLifecycleApiIntegrationTests {
         assertThat(send(append(path, "r-1", 0), owner).status).isEqualTo(404)
         assertThat(send(transition(id, "restore", 2), owner).status).isEqualTo(200)
         assertThat(json(send(get(path), owner))).isEqualTo(page)
-
-        assertThat(jdbc.queryForObject("SELECT count(*) FROM journal_retrospectives", Long::class.java)).isZero()
     }
 
     private fun assertProblem(response: MockHttpServletResponse, status: Int, code: String) {

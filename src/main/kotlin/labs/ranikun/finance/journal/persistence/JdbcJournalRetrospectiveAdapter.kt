@@ -1,5 +1,6 @@
 package labs.ranikun.finance.journal.persistence
 
+import labs.ranikun.finance.common.persistence.ConditionalOnPostgresStore
 import labs.ranikun.finance.identity.application.IdentityUserId
 import labs.ranikun.finance.journal.application.JournalRetrospective
 import labs.ranikun.finance.journal.application.JournalRetrospectiveAppendRequest
@@ -15,6 +16,7 @@ import java.util.UUID
 
 /** [JournalRetrospectivePort]의 PostgreSQL 구현(기준 구현). 추가는 저널 루트 행을 잠근 채 판정하고 쓴다. */
 @Repository
+@ConditionalOnPostgresStore
 class JdbcJournalRetrospectiveAdapter(private val jdbc: JdbcTemplate) : JournalRetrospectivePort {
 
     @Transactional

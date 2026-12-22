@@ -11,7 +11,6 @@ import labs.ranikun.finance.journal.application.JournalTransitionUnitRequest
 import labs.ranikun.finance.journal.application.JournalTransitionUnitResult
 import labs.ranikun.finance.journal.domain.JournalType
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty
-import org.springframework.context.annotation.Primary
 import org.springframework.dao.DataAccessResourceFailureException
 import org.springframework.dao.TransientDataAccessResourceException
 import org.springframework.stereotype.Component
@@ -59,7 +58,6 @@ const val JOURNAL_MUTATION_DYNAMODB_ENABLED = "enabled"
  * SDK 예외는 원인을 붙이지 않는다. 메시지에 항목 내용이 섞일 수 있기 때문이다.
  */
 @Component
-@Primary
 @ConditionalOnProperty(prefix = JOURNAL_MUTATION_DYNAMODB_PREFIX, name = [JOURNAL_MUTATION_DYNAMODB_ENABLED], havingValue = "true")
 class DynamoDbJournalMutationUnitAdapter(
     private val client: DynamoDbClient,

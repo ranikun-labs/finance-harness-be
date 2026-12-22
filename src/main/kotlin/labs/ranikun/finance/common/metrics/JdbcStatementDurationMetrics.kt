@@ -1,5 +1,6 @@
 package labs.ranikun.finance.common.metrics
 
+import labs.ranikun.finance.common.persistence.ConditionalOnPostgresStore
 import com.zaxxer.hikari.HikariDataSource
 import io.micrometer.core.instrument.MeterRegistry
 import io.micrometer.core.instrument.Timer
@@ -100,6 +101,7 @@ object PostgresTimeoutClassifier {
 }
 
 @Configuration(proxyBeanMethods = false)
+@ConditionalOnPostgresStore
 class JdbcStatementDurationConfiguration {
 
     @Bean

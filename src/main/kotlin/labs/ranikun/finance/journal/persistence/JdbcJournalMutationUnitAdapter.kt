@@ -1,5 +1,6 @@
 package labs.ranikun.finance.journal.persistence
 
+import labs.ranikun.finance.common.persistence.ConditionalOnPostgresStore
 import labs.ranikun.finance.journal.application.JOURNAL_MAX_REVISION
 import labs.ranikun.finance.journal.application.JournalEditContent
 import labs.ranikun.finance.journal.application.JournalEditUnitRequest
@@ -21,6 +22,7 @@ import java.util.UUID
  * 던진 `IllegalArgumentException` 계열의 입력 검증 예외를 데이터 접근 예외로 바꿔 400 응답이 500이 된다.
  */
 @Component
+@ConditionalOnPostgresStore
 class JdbcJournalMutationUnitAdapter(private val jdbc: JdbcTemplate) : JournalMutationUnitPort {
 
     @Transactional

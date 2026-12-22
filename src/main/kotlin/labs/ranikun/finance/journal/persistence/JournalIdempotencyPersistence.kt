@@ -1,9 +1,9 @@
 package labs.ranikun.finance.journal.persistence
 
+import labs.ranikun.finance.common.persistence.ConditionalOnPostgresStore
 import labs.ranikun.finance.identity.application.IdentityUserId
 import labs.ranikun.finance.journal.domain.JournalIdempotencyRecord
 import labs.ranikun.finance.journal.domain.JournalIdempotencyRepository
-import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty
 import org.springframework.stereotype.Repository
 import java.time.Instant
 import java.util.UUID
@@ -17,7 +17,7 @@ const val JOURNAL_IDEMPOTENCY_STORE_NAME = "store"
  * 기본 저장소다. `finance.journal.idempotency.store`가 `jpa`(미설정 포함)일 때만 등록된다.
  */
 @Repository
-@ConditionalOnProperty(prefix = JOURNAL_IDEMPOTENCY_STORE_PREFIX, name = [JOURNAL_IDEMPOTENCY_STORE_NAME], havingValue = "jpa", matchIfMissing = true)
+@ConditionalOnPostgresStore
 class JpaJournalIdempotencyRepositoryAdapter(
     private val repository: JournalIdempotencyRecordJpaRepository,
 ) : JournalIdempotencyRepository {
