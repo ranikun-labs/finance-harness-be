@@ -19,8 +19,8 @@ PostgreSQL(JPA)이 기준 구현으로 남고, 두 어댑터는 같은 포트 �
 그래서 `store=dynamodb`에서는 생성 단위 포트 빈이 없어 생성 서비스 기동이 실패한다(fail-fast, 기본 동작).
 - 저널 생성 단위(create unit) 포트: `JournalCreateUnitPort`, JPA 구현(`JpaJournalCreateUnitAdapter`), DynamoDB 구현(`DynamoDbJournalCreateUnitAdapter`)이 있다.
 - DynamoDB 생성 단위 구현은 `finance.journal.create-unit.dynamodb.enabled=true`라는 **별도 명시 플래그** 뒤에만 등록된다. 기본값은 꺼짐이다.
-- 아직 켜면 안 되는 이유: 수정·삭제·회고와 삭제 목록이 PostgreSQL을 읽는다(조회는 별도 스위치로 DynamoDB를 고를 수 있다).
-  DynamoDB로 만든 저널은 PostgreSQL에 없으므로 이 경로들에서 보이지 않는다. 이 경로들이 DynamoDB로 옮겨지기 전에는 운영·DEV에서 켜지 않는다.
+- 아직 켜면 안 되는 이유: 회고가 PostgreSQL에만 있다(조회와 수정·삭제·복구·삭제 목록은 별도 스위치로 DynamoDB를 고를 수 있다).
+  DynamoDB로 만든 저널은 PostgreSQL에 없으므로 회고를 쓰거나 읽을 수 없다. 회고가 DynamoDB로 옮겨지기 전에는 운영·DEV에서 켜지 않는다.
 - 켜기 전 조건: 멱등성 기록이 가리킨 본문이 없을 때(데이터 불일치) 본문 내용 없이 오류 로그로 드러나게 한다. 아직 구현하지 않았다.
 - 운영·DEV 프로필 허용은 이 PR에 없다. `store=dynamodb`는 여전히 `local`·`test`에서만 기동된다.
 
@@ -72,4 +72,4 @@ PostgreSQL(JPA)이 기준 구현으로 남고, 두 어댑터는 같은 포트 �
 - 시각은 마이크로초 이하를 버린다. PostgreSQL `timestamptz`의 반올림 규칙과 같은지는 아직 검증하지 않았다.
 
 ## 범위 밖
-Flyway 마이그레이션, 테이블·Terraform 생성, 수정·삭제·회고 변경(PostgreSQL 유지, 조회는 별도 스위치), 데이터 이관, TTL, 운영·DEV 프로필 허용, 패키지 공개는 하지 않는다.
+Flyway 마이그레이션, 테이블·Terraform 생성, 회고 변경(PostgreSQL 유지. 조회와 수정·삭제·복구는 `dynamodb-readstore-design.md`), 데이터 이관, TTL, 운영·DEV 프로필 허용, 패키지 공개는 하지 않는다.
