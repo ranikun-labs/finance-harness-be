@@ -35,7 +35,8 @@ private const val INITIAL_RESPONSE_BUFFER_BYTES = 8_192
 internal class FinanceSharedAiHttpClient(
     baseUrl: URI,
     private val totalTimeout: Duration = TOTAL_TIMEOUT,
-    private val httpClient: HttpClient = newHttpClient(CONNECT_TIMEOUT),
+    connectTimeout: Duration = CONNECT_TIMEOUT,
+    private val httpClient: HttpClient = newHttpClient(connectTimeout),
     private val mapper: JsonMapper = strictJsonMapper(),
 ) : FinanceSharedAiPort {
     private val endpoint = endpointFor(baseUrl)

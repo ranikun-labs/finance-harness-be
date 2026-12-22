@@ -7,6 +7,7 @@ import labs.ranikun.finance.generalanalysis.application.FinanceGeneralAnalysisBu
 import labs.ranikun.finance.generalanalysis.application.FinanceSharedAiExecutionContext
 import labs.ranikun.finance.generalanalysis.application.FinanceSharedAiFailureCategory
 import labs.ranikun.finance.generalanalysis.application.FinanceSharedAiOutcome
+import labs.ranikun.finance.generalanalysis.application.FinanceSharedAiPort
 import labs.ranikun.finance.generalanalysis.application.FinanceSharedAiRequest
 import labs.ranikun.finance.generalanalysis.application.FinanceSharedAiRequestContext
 import labs.ranikun.finance.generalanalysis.application.FinanceSharedAiTransportFailure
@@ -19,6 +20,7 @@ import labs.ranikun.finance.identity.application.IdentityUserId
 import org.assertj.core.api.Assertions.assertThat
 import org.assertj.core.api.Assertions.assertThatThrownBy
 import org.junit.jupiter.api.Test
+import org.springframework.boot.test.context.runner.ApplicationContextRunner
 import tools.jackson.databind.JsonNode
 import tools.jackson.databind.json.JsonMapper
 import tools.jackson.databind.node.ObjectNode
@@ -350,6 +352,78 @@ class FinanceSharedAiHttpClientTests {
             .isInstanceOf(IllegalArgumentException::class.java)
         assertThatThrownBy { FinanceSharedAiHttpClient(URI.create("http://user:secret@127.0.0.1:8080")) }
             .isInstanceOf(IllegalArgumentException::class.java)
+    }
+
+    @Test
+    fun `each Shared failure class is submitted exactly once with no automatic retry`() {
+        val request = sampleRequest()
+        listOf("HTTP 500", "total timeout", "mid-response disconnect").forEach { scenario ->
+            val submissions = AtomicInteger()
+            LocalJsonServer { exchange ->
+                exchange.readBody()
+                submissions.incrementAndGet()
+                try {
+                    when (scenario) {
+                        "HTTP 500" -> exchange.respond(500, """{"detail":"internal stack trace"}""")
+                        "total timeout" -> {
+                            Thread.sleep(1_000)
+                            exchange.respond(200, successResponse(request.context))
+                        }
+                        else -> {
+                            val bytes = successResponse(request.context).toByteArray(UTF_8)
+                            exchange.responseHeaders.set("Content-Type", "application/json")
+                            exchange.sendResponseHeaders(200, bytes.size.toLong())
+                            exchange.responseBody.write(bytes, 0, bytes.size / 2)
+                            exchange.responseBody.flush()
+                            exchange.close()
+                        }
+                    }
+                } catch (_: Exception) {
+                    exchange.close()
+                }
+            }.use { server ->
+                val client = FinanceSharedAiHttpClient(server.baseUrl, totalTimeout = Duration.ofMillis(300))
+                val result = client.execute(request)
+                assertThat(result).describedAs(scenario).isInstanceOf(FinanceSharedAiOutcome.TransportFailure::class.java)
+                Thread.sleep(200)
+                assertThat(submissions.get()).describedAs(scenario).isEqualTo(1)
+            }
+        }
+    }
+
+    @Test
+    fun `configured total timeout reaches the Spring-created HTTP client`() {
+        val request = sampleRequest()
+        val submissions = AtomicInteger()
+        LocalJsonServer { exchange ->
+            exchange.readBody()
+            submissions.incrementAndGet()
+            try {
+                Thread.sleep(1_000)
+                exchange.respond(200, successResponse(request.context))
+            } catch (_: Exception) {
+                exchange.close()
+            }
+        }.use { server ->
+            ApplicationContextRunner()
+                .withUserConfiguration(FinanceSharedAiHttpConfiguration::class.java)
+                .withInitializer { context -> context.environment.setActiveProfiles("local") }
+                .withPropertyValues(
+                    "finance.shared-ai.enabled=true",
+                    "finance.shared-ai.base-url=${server.baseUrl}",
+                    "finance.shared-ai.tenant-reference=tenant:explicit-local-test",
+                    "finance.shared-ai.connect-timeout=PT0.2S",
+                    "finance.shared-ai.total-timeout=PT0.3S",
+                ).run { context ->
+                    assertThat(context.startupFailure).isNull()
+                    val port = context.getBean(FinanceSharedAiPort::class.java)
+                    assertThat(port.execute(request)).isEqualTo(
+                        FinanceSharedAiOutcome.TransportFailure(FinanceSharedAiTransportFailure.TIMEOUT),
+                    )
+                    Thread.sleep(200)
+                    assertThat(submissions.get()).isEqualTo(1)
+                }
+        }
     }
 
     private fun service(executionPort: GeneralAnalysisExecutionPort) = GeneralAnalysisApplicationService(

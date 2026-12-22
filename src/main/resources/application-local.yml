@@ -12,6 +12,9 @@ finance:
     enabled: ${FINANCE_LOCAL_SHARED_AI_ENABLED:false}
     base-url: ${FINANCE_LOCAL_SHARED_AI_BASE_URL:}
     tenant-reference: ${FINANCE_LOCAL_SHARED_AI_TENANT_REFERENCE:}
+    # 운영 연결 전 Shared AI 쪽 제한 시간보다 길어야 한다. 현재 기본값은 local/test 전용이다.
+    connect-timeout: ${FINANCE_LOCAL_SHARED_AI_CONNECT_TIMEOUT:PT1S}
+    total-timeout: ${FINANCE_LOCAL_SHARED_AI_TOTAL_TIMEOUT:PT5S}
   dart:
     # 비어 있으면 DART를 호출하지 않고 DATA_SOURCE_NOT_CONFIGURED로 응답한다. 값은 로그·응답에 쓰지 않는다.
     api-key: ${FINANCE_DART_API_KEY:}

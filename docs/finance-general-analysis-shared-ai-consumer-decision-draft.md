@@ -18,6 +18,8 @@ The fixture's tenant, principal, product, resource, request, correlation, and au
 
 The consumer request contains exactly `context` (scope and principal/request/optional correlation/authority refs), `skillId`, and opaque `query`; it never sends execution or context-version fields. Success maps the full evidence context/items plus warnings and nullable usage into Finance-owned types. Shared technical failure, non-200 status, timeout/network errors, malformed JSON, unexpected fields, or invalid evidence map to a Finance failure with no candidate output. The client uses a 1-second connect timeout and 5-second request timeout, follows no redirects, and does not retry. A repeated application call submits a new execution.
 
+Connect and total timeouts are read from `finance.shared-ai.connect-timeout` and `finance.shared-ai.total-timeout` (local/test only; the defaults equal the current values). 운영 연결 전 Shared AI 쪽 제한 시간보다 길어야 한다. 현재 기본값은 local/test 전용이다.
+
 Finance currently enforces the local/test usage shape as nullable nonnegative integer `inputTokens`, `outputTokens`, and `totalTokens`; a negative count makes the response malformed and keeps the candidate hidden. Shared AI should publish or confirm this constraint in its v1 contract.
 
 To bound the opt-in local/test consumer, Finance rejects response bodies above 1 MiB, more than 128 evidence items, more than 64 warnings, or more than 128 resource/source references in a single array. These Finance-side limits accept the current two-evidence-item/one-warning fixture and are consumer safeguards, not additions to the Shared AI wire schema. Over-limit responses fail closed without exposing interpretation text.
