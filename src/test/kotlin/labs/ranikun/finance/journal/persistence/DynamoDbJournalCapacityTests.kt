@@ -108,8 +108,8 @@ class DynamoDbJournalCapacityTests {
 
     /** 다음 쪽은 색인 구간에 커서 항목이 들어 있어도 첫 쪽보다 더 읽지 않는다. */
     @ParameterizedTest
-    @CsvSource("4, 29, 105", "10, 79, 307", "33, 229, 913")
-    fun listReadsTheSameUnitsOnEveryPage(itemKb: Int, defaultPage: Double, largestPage: Double) {
+    @CsvSource("4, 7, 25, 105", "10, 13, 67, 307", "33, 31, 193, 913")
+    fun listReadsTheSameUnitsOnEveryPage(itemKb: Int, homePage: Double, defaultPage: Double, largestPage: Double) {
         val (keyContent, questions) = when (itemKb) {
             4 -> "가".repeat(1_100) to emptyList()
             10 -> "가".repeat(3_200) to emptyList()
@@ -117,7 +117,7 @@ class DynamoDbJournalCapacityTests {
         }
         repeat(230) { create(UUID.randomUUID(), it, keyContent, questions) }
 
-        for ((limit, expected) in listOf(20 to defaultPage, 100 to largestPage)) {
+        for ((limit, expected) in listOf(2 to homePage, 20 to defaultPage, 100 to largestPage)) {
             var cursor: JournalCursor? = null
             repeat(2) { page ->
                 val read = measure { cursor = page(cursor, limit) }
