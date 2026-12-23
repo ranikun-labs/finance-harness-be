@@ -16,12 +16,12 @@ ECS 배포는 그대로 두고, 같은 코드를 AWS Lambda에서 실행할 수 
 | DB | PostgreSQL 그대로 (`FINANCE_DB_*`) | 저장소 기본값을 바꾸지 않는다 |
 | Flyway | 끔 (`spring.flyway.enabled: false`) | 시작할 때 스키마를 바꾸지 않는다. 마이그레이션은 ECS 파이프라인이 맡는다 |
 | Hibernate | `ddl-auto: validate` 유지 | 스키마가 엔티티와 다르면 기동을 실패시킨다 |
-| Hikari 최대 연결 | 2 (`maximum-pool-size`) | Lambda 실행 환경 하나는 요청을 한 번에 하나만 처리한다. 2면 충분하다. 총 연결 수는 실행 환경 수 × 2이므로 함수 예약 동시성으로 상한을 건다 |
-| Hikari 최소 유휴 | 0 (`minimum-idle`) | 쓰지 않는 실행 환경이 연결을 잡고 있지 않게 한다 |
+| Hikari 최대 연결 | 2 기본, `FINANCE_DB_POOL_MAX_SIZE`로 조정 (`maximum-pool-size`) | Lambda 실행 환경 하나는 요청을 한 번에 하나만 처리한다. 2면 충분하다. 총 연결 수는 실행 환경 수 × 2이므로 함수 예약 동시성으로 상한을 건다 |
+| Hikari 최소 유휴 | 0 (`minimum-idle`), 유휴 종료 60초, 최대 수명 10분 | 쓰지 않는 실행 환경이 연결을 잡고 있지 않게 한다 |
 | 관리 기능 | 끔 (`management.server.port: -1`, DISABLED) | Lambda에는 ECS식 상태 검사가 없다. 인증 없이 열리는 관리 경로를 만들지 않는다. 포트 -1이면 Boot가 관리 주소 검사도 하지 않는다 |
 | 상태·지표 경로 | `/actuator/health`, `/info`, `/prometheus`, 없는 경로 모두 403(`untrusted_finance_context`, 공개 경로가 아니므로 신원 검사에서 거절) | 상태나 지표를 API Gateway로 내보내지 않는다. 기동과 DB 연결은 업무 요청(쓰기 후 읽기)으로 확인한다 |
 | 관리 주소 | 기본 설정(127.0.0.1)을 그대로 둠 | 포트가 -1이면 주소 검사가 실행되지 않는다. ECS 설정은 바꾸지 않는다 |
-| 신뢰 봉투 | `finance.auth.mode=trusted-context` | ECS(dev 프로필)와 같은 `X-Finance-*` 검증 |
+| 신뢰 봉투 | `finance.auth.mode=trusted-context`, 비밀은 `APP_PROTECTED_VALUE_REFS`로 주입 | ECS(dev 프로필)와 같은 `X-Finance-*` 검증 |
 
 ## 시작 방법 (로컬)
 - 시험: `./gradlew lambdaTestTask` (Docker 필요. `lambdaTest`라는 이름은 소스 세트 작업과 겹쳐 모호하므로 쓰지 않는다. Testcontainers로 PostgreSQL 18.4를 띄운다)
@@ -33,6 +33,15 @@ ECS 배포는 그대로 두고, 같은 코드를 AWS Lambda에서 실행할 수 
 - 압축 해제: 약 81.0 MB (81,033,940 바이트, 588개 파일). 제한 250 MB 안이다.
 - CI는 압축 해제 크기가 250 MB 미만인지 확인한다.
 - AWS 콘솔 직접 업로드 한도(압축 50 MB, 공식 한도 재확인 필요)를 넘는다. 배포는 S3 경유로 해야 한다.
+
+## 비밀값 로딩 (RPL-637 후속)
+- 고정 계약: 환경변수 `APP_PROTECTED_VALUE_REFS` = JSON 객체 `{"<Spring 속성 이름>": "<Secrets Manager ARN>" 또는 "<ARN>#<JSON 키>"}`.
+- 읽기는 시작 시점에 한다(`ProtectedValueEnvironmentPostProcessor`, lambda 산출물에만 있음). 같은 비밀은 한 번만 조회하고, 읽은 값은 가장 높은 우선순위로 들어간다.
+- 필수 속성: `finance.auth.trusted-context.service-secret`, `spring.datasource.password`. 하나라도 선언이 없으면 시작하지 않는다.
+- 오류(JSON 아님, 빈 값, 잘못된 참조, 키 없음, 권한 거절, 시간 초과)는 시작을 멈추고, 오류 문구에는 속성 이름과 짧은 사유만 남긴다. 값·ARN·응답 본문은 남기지 않는다.
+- 제한 시간: 전체 5초, 시도당 2초. 재시도는 SDK 표준 범위다.
+- 평문 환경변수 `FINANCE_TRUSTED_CONTEXT_SERVICE_SECRET`는 더 이상 쓰지 않는다.
+- sslmode `verify-full`은 이 코드에서 강제하지 않는다. 근거: 시험 DB(Testcontainers)는 TLS가 없어 강제하면 시험이 깨지고, RDS CA 번들을 Lambda 실행 환경의 트러스트스토어에 넣는 절차가 아직 없다. 인프라 단계에서 URL에 `sslmode=verify-full`과 CA 설정을 함께 정한다.
 
 ## 한계 (지금 상태에서 안 되는 것)
 - Lambda 함수 URL, ALB 직접 연결, HTTP API(payload 2.0)는 지원하지 않는다. 핸들러는 REST API v1 이벤트만 받는다.
@@ -51,7 +60,7 @@ ECS 배포는 그대로 두고, 같은 코드를 AWS Lambda에서 실행할 수 
 ## 실제 Lambda 실행까지 남은 조건
 1. CI(`dev-release-pr-ci.yml`)에서 `lambdaTest`가 통과해야 한다. 로컬에는 Docker가 없어 이 시험은 NOT_RUN이다.
 2. Spring Boot 4.1.0과 `aws-serverless-java-container-springboot4` 3.0.6(Spring Boot 4.0.8 기준 빌드) 호환은 `lambdaTest` 기동으로만 확인된다.
-3. S3 경유 배포 경로(버킷, 함수 역할, 환경변수 `FINANCE_DB_*`, `FINANCE_TRUSTED_CONTEXT_SERVICE_SECRET`)를 인프라 Plan으로 준비한다. 비밀값은 Secrets Manager 등에서 주입하고 저장소에는 쓰지 않는다.
+3. S3 경유 배포 경로(버킷, 함수 역할, 환경변수 `FINANCE_DB_*`, `APP_PROTECTED_VALUE_REFS`)를 인프라 Plan으로 준비한다. 비밀값은 Secrets Manager 등에서 주입하고 저장소에는 쓰지 않는다.
 4. 진입 구성(API Gateway REST API, 헤더 덮어쓰기, 호출 권한)을 Plan으로 확정하고 Owner 승인을 받는다.
 5. 실제 Lambda에서 기동 시간과 메모리를 측정한다(RPL-536 PoC 방식 참고). 측정 전에는 메모리·시간 값을 정하지 않는다.
 6. ECS 배포와 Lambda 실행 둘 다 같은 Flyway 스키마를 본다. 스키마 변경 순서는 ECS 파이프라인 기준으로 한다.
