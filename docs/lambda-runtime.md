@@ -1,0 +1,59 @@
+# Lambda 실행 산출물 (RPL-637)
+
+## 한 줄 요약
+ECS 배포는 그대로 두고, 같은 코드를 AWS Lambda에서 실행할 수 있는 zip을 만든다. 아직 AWS에 올리거나 트래픽을 옮기지 않았다.
+
+## 무엇이 바뀌었나
+- `lambda` 소스 세트, `lambdaTest` 시험, `lambdaZip` 작업을 `build.gradle.kts`에 추가했다.
+- Lambda 전용 라이브러리(`aws-serverless-java-container-springboot4` 3.0.6, `aws-lambda-java-core` 1.4.1)는 `lambda*` 구성에만 있다. main, bootJar, Docker 이미지의 의존성은 바뀌지 않는다.
+- 핸들러: `labs.ranikun.finance.lambda.StreamLambdaHandler::handleRequest`. API Gateway REST API(payload 1.0) 이벤트를 받는다.
+- `lambda` 프로필 설정은 `src/lambda/resources/application-lambda.yml`에만 있다(zip에만 들어간다).
+- `FinanceTrustedContextConfiguration`의 `@Profile`에 `lambda`를 더했다. 필터 로직은 바뀌지 않았다.
+
+## 실행 설정 (Lambda 프로필이 바꾸는 것)
+| 항목 | 값 | 이유 |
+|---|---|---|
+| DB | PostgreSQL 그대로 (`FINANCE_DB_*`) | 저장소 기본값을 바꾸지 않는다 |
+| Flyway | 끔 (`spring.flyway.enabled: false`) | 시작할 때 스키마를 바꾸지 않는다. 마이그레이션은 ECS 파이프라인이 맡는다 |
+| Hibernate | `ddl-auto: validate` 유지 | 스키마가 엔티티와 다르면 기동을 실패시킨다 |
+| Hikari 최대 연결 | 2 (`maximum-pool-size`) | Lambda 실행 환경 하나는 요청을 한 번에 하나만 처리한다. 2면 충분하다. 총 연결 수는 실행 환경 수 × 2이므로 함수 예약 동시성으로 상한을 건다 |
+| Hikari 최소 유휴 | 0 (`minimum-idle`) | 쓰지 않는 실행 환경이 연결을 잡고 있지 않게 한다 |
+| 관리 포트 | 따로 열지 않음 (`management.server.port` 비움) | 별도 관리 포트를 두면 보안 필터가 두 번 등록되는 문제가 생긴다(RPL-536 기록) |
+| 노출 엔드포인트 | `health`만 | `prometheus`·`info`는 API Gateway로 노출하지 않는다 |
+| 신뢰 봉투 | `finance.auth.mode=trusted-context` | ECS(dev 프로필)와 같은 `X-Finance-*` 검증 |
+
+## 시작 방법 (로컬)
+- 시험: `./gradlew lambdaTest` (Docker 필요. Testcontainers로 PostgreSQL 18.4를 띄운다)
+- zip: `./gradlew lambdaZip` → `build/distributions/finance-harness-be-lambda-<버전>.zip`
+- 시험은 PostgreSQL 스키마를 먼저 Flyway로 적용한 뒤 핸들러를 호출한다. Lambda 자체는 마이그레이션을 실행하지 않는다.
+
+## 크기 (측정값, 이 브랜치 기준)
+- 압축 zip: 약 72.0 MB (71,995,519 바이트)
+- 압축 해제: 약 81.0 MB (81,033,940 바이트, 588개 파일). 제한 250 MB 안이다.
+- CI는 압축 해제 크기가 250 MB 미만인지 확인한다.
+- AWS 콘솔 직접 업로드 한도(압축 50 MB, 공식 한도 재확인 필요)를 넘는다. 배포는 S3 경유로 해야 한다.
+
+## 한계 (지금 상태에서 안 되는 것)
+- Lambda 함수 URL, ALB 직접 연결, HTTP API(payload 2.0)는 지원하지 않는다. 핸들러는 REST API v1 이벤트만 받는다.
+- 일반 DART 분석(`/finance/dart-earnings/analysis`)과 일반 분석(general-analysis) 경로는 `dev` 전용 또는 `local`/`test` 전용 빈이라 `lambda` 프로필에서는 등록되지 않는다. 해당 경로는 필터를 통과해도 컨트롤러가 없어 404가 된다. 기능을 옮기려면 별도 결정이 필요하다.
+- 인메모리 일반 분석 저장소(`InMemoryGeneralAnalysisStore`)는 `local`/`test` 전용이라 Lambda에서 쓰이지 않는다. 실행 환경끼리 공유되지 않으므로 Lambda에 올리면 안 된다.
+- 스케줄러, `@Async`, 백그라운드 작업, 파일 업로드 처리는 현재 코드에서 찾지 못했다(`src/main` 검색 기준).
+- SnapStart는 끈 상태가 기본이다. 초기화 때 만든 컨텍스트에 신뢰 비밀값이 들어가므로, 스냅샷 보관 방식을 정하기 전에는 켜지 않는다.
+
+## 신뢰 경계 (반드시 지킬 것)
+`FinanceTrustedContextFilter`는 Gateway가 만든 `X-Finance-Subject` 등을 믿는다. 호출자가 이 헤더를 직접 보낼 수 있으면 다른 사용자의 저널을 읽을 수 있다.
+- 안전한 구성: API Gateway(REST API)만 Lambda를 호출하고, 호출자의 `X-Finance-*` 헤더를 API Gateway가 덮어쓰거나 제거한 뒤 자신이 만든 값만 넘긴다. Lambda 호출 권한(리소스 기반 정책)은 그 API Gateway에만 준다.
+- 위험한 구성: Lambda 함수 URL을 공개하거나, API Gateway가 클라이언트 헤더를 그대로 넘기는 구성. 이 경우 헤더를 위조할 수 있다.
+- 코드로 우회를 만들지 않았다. 진입 구성 검증은 인프라 단계(Owner 승인 범위)에서 한다.
+
+## 실제 Lambda 실행까지 남은 조건
+1. CI(`dev-release-pr-ci.yml`)에서 `lambdaTest`가 통과해야 한다. 로컬에는 Docker가 없어 이 시험은 NOT_RUN이다.
+2. Spring Boot 4.1.0과 `aws-serverless-java-container-springboot4` 3.0.6(Spring Boot 4.0.8 기준 빌드) 호환은 `lambdaTest` 기동으로만 확인된다.
+3. S3 경유 배포 경로(버킷, 함수 역할, 환경변수 `FINANCE_DB_*`, `FINANCE_TRUSTED_CONTEXT_SERVICE_SECRET`)를 인프라 Plan으로 준비한다. 비밀값은 Secrets Manager 등에서 주입하고 저장소에는 쓰지 않는다.
+4. 진입 구성(API Gateway REST API, 헤더 덮어쓰기, 호출 권한)을 Plan으로 확정하고 Owner 승인을 받는다.
+5. 실제 Lambda에서 기동 시간과 메모리를 측정한다(RPL-536 PoC 방식 참고). 측정 전에는 메모리·시간 값을 정하지 않는다.
+6. ECS 배포와 Lambda 실행 둘 다 같은 Flyway 스키마를 본다. 스키마 변경 순서는 ECS 파이프라인 기준으로 한다.
+
+## 하지 않은 것
+- AWS 호출, 배포, 트래픽 전환을 하지 않았다.
+- ECS 배포 워크플로(`dev-release.yml`)를 바꾸지 않았다. 따라서 배포 경로의 `test` 작업에는 `lambdaTest`가 없다. Lambda는 아직 배포하지 않으므로 이 상태가 안전하다. Lambda 배포를 시작하기 전에 배포 게이트에 넣어야 한다.
