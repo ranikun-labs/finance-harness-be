@@ -39,9 +39,20 @@ ECS 배포는 그대로 두고, 같은 코드를 AWS Lambda에서 실행할 수 
 - 읽기는 시작 시점에 한다(`ProtectedValueEnvironmentPostProcessor`, lambda 산출물에만 있음). 같은 비밀은 한 번만 조회하고, 읽은 값은 가장 높은 우선순위로 들어간다.
 - 필수 속성: `finance.auth.trusted-context.service-secret`, `spring.datasource.password`. 하나라도 선언이 없으면 시작하지 않는다.
 - 오류(JSON 아님, 빈 값, 잘못된 참조, 키 없음, 권한 거절, 시간 초과)는 시작을 멈추고, 오류 문구에는 속성 이름과 짧은 사유만 남긴다. 값·ARN·응답 본문은 남기지 않는다.
-- 제한 시간: 전체 5초, 시도당 2초. 재시도는 SDK 표준 범위다.
+- 제한 시간: 비밀 읽기 단계 전체가 5초(`TOTAL_READ_BUDGET`)를 공유한다. 호출마다 남은 시간을 그 호출의 제한으로 넘기고, 시도당 2초를 넘지 않는다. SDK의 호출 제한은 재시도를 포함하므로 재시도도 같은 남은 시간 안에서 끝난다. 각 호출 전후에 예산을 확인해 넘으면 시작을 멈춘다. 클라이언트 생성 시간은 이 예산 밖이다.
+- 중복 키: `APP_PROTECTED_VALUE_REFS`에 같은 속성 이름이 두 번 나오면 시작을 거절한다(오류 문구에 키 이름·값 없음).
 - 평문 환경변수 `FINANCE_TRUSTED_CONTEXT_SERVICE_SECRET`는 더 이상 쓰지 않는다.
-- sslmode `verify-full`은 이 코드에서 강제하지 않는다. 근거: 시험 DB(Testcontainers)는 TLS가 없어 강제하면 시험이 깨지고, RDS CA 번들을 Lambda 실행 환경의 트러스트스토어에 넣는 절차가 아직 없다. 인프라 단계에서 URL에 `sslmode=verify-full`과 CA 설정을 함께 정한다.
+
+## DB 연결 TLS와 프로필 (RPL-637 후속)
+- 프로필: `lambda`는 `dev`·`local`·`test`와 함께 활성화되면 시작을 거절한다(`ProtectedValueEnvironmentPostProcessor`, 비밀 읽기보다 먼저 확인).
+- `spring.datasource.url`은 시작 때 확정한다. `sslmode=verify-full`과 `sslrootcert=/var/task/rds-ca.pem`을 채우고, 값이 없으면 추가한다.
+- 거절 대상: 더 약한 `sslmode`(disable·allow·prefer·require·verify-ca), 다른 `sslrootcert` 경로, `ssl`·`sslfactory`·`sslfactoryarg`·`sslhostnameverifier` 파라미터, 같은 TLS 파라미터의 중복, `jdbc:postgresql://`이 아닌 URL, URL 없음.
+- CA 파일: Lambda zip 루트의 `rds-ca.pem`만이다. 원본은 `docker/rds-ap-northeast-2-bundle.pem`(SHA-256 `913fb5b814f17af79d4c1622584a8d0ceddf5b0d76fe353d0c7d1186cdd6b229`)이며 ECS 이미지·bootJar에는 넣지 않는다. 새로 내려받은 파일이 아니라 저장소에 있던 파일이다.
+- 시험 DB(Testcontainers PostgreSQL)는 TLS가 없어 강제된 URL로 연결되지 않는다. 따라서 Docker 기반 `StreamLambdaHandlerTest`는 TLS를 제공하는 시험 DB가 준비되기 전까지 실패한다. 이는 설계에 따른 예상 결과이며 우회하지 않았다.
+
+## DB 풀 설정 우선순위
+- `application-lambda.yml`의 `spring.datasource.hikari.*` 값(maximum-pool-size는 `FINANCE_DB_POOL_MAX_SIZE`, 기본 2, minimum-idle 0, idle-timeout 60000, max-lifetime 600000, connection-timeout 5000)은 기본값이다.
+- 같은 속성의 `SPRING_DATASOURCE_HIKARI_*` 환경변수(예: `SPRING_DATASOURCE_HIKARI_MAXIMUM_POOL_SIZE`)가 있으면 환경변수가 yml보다 우선한다. 배포 설정에서 풀을 바꿀 때는 이 우선순위를 기준으로 한다.
 
 ## 한계 (지금 상태에서 안 되는 것)
 - Lambda 함수 URL, ALB 직접 연결, HTTP API(payload 2.0)는 지원하지 않는다. 핸들러는 REST API v1 이벤트만 받는다.
