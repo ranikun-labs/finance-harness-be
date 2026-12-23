@@ -51,6 +51,22 @@ class DbConnectionOverrideTest {
     }
 
     @Test
+    fun socketFactoryInUrlIsRejected() {
+        assertRejects(
+            mapOf("spring.datasource.url" to "jdbc:postgresql://db.example.internal:5432/finance?socketFactory=x.Y"),
+            "SSL override",
+        )
+    }
+
+    @Test
+    fun dataSourcePropertiesSocketFactoryIsRejected() {
+        assertRejects(
+            mapOf("spring.datasource.hikari.data-source-properties.socketFactory" to "x.Y"),
+            "spring.datasource.hikari.data-source-properties.socketFactory",
+        )
+    }
+
+    @Test
     fun environmentNameOfSslFactoryIsRejected() {
         assertRejects(
             mapOf("SPRING_DATASOURCE_HIKARI_DATA_SOURCE_PROPERTIES_SSLFACTORY" to "org.postgresql.ssl.NonValidatingFactory"),

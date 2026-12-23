@@ -187,7 +187,9 @@ class ProtectedValueEnvironmentPostProcessor(
         /** Lambda zip 루트에 들어가는 RDS CA 번들(docker/rds-ap-northeast-2-bundle.pem, SHA-256 913fb5b8…b229). */
         const val LAMBDA_RDS_CA_PATH = "/var/task/rds-ca.pem"
         private val SSL_PARAMS = setOf("sslmode", "sslrootcert")
-        private val SSL_BYPASS_PARAMS = setOf("ssl", "sslfactory", "sslfactoryarg", "sslhostnameverifier")
+        private val SSL_BYPASS_PARAMS = setOf(
+            "ssl", "sslfactory", "sslfactoryarg", "sslhostnameverifier", "socketfactory", "socketfactoryarg",
+        )
 
         private const val DB_OVERRIDE_REASON = "DB connection override is not allowed"
         private const val DATASOURCE_KEY = "springdatasource"
@@ -217,7 +219,7 @@ class ProtectedValueEnvironmentPostProcessor(
                 if (hikari in HIKARI_FORBIDDEN) return true
                 if (hikari.startsWith(DATA_SOURCE_PROPERTIES_KEY)) {
                     val tail = hikari.removePrefix(DATA_SOURCE_PROPERTIES_KEY)
-                    return tail.startsWith("ssl") || tail in DATA_SOURCE_PROPERTIES_FORBIDDEN
+                    return tail.startsWith("ssl") || tail.startsWith("socketfactory") || tail in DATA_SOURCE_PROPERTIES_FORBIDDEN
                 }
                 return false
             }
