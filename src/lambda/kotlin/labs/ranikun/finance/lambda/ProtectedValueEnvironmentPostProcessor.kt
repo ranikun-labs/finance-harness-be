@@ -71,6 +71,9 @@ class ProtectedValueEnvironmentPostProcessor(
         environment.propertySources.addFirst(MapPropertySource(SOURCE_NAME, resolved.toMap()))
     }
 
+    /** 운영은 항상 zip 루트 CA다. 시험 주입점은 코드에서만 바꾸며, 환경변수·속성으로는 바꿀 수 없다. */
+    private fun rdsCaPath(): String = trustedCaPathForTests ?: LAMBDA_RDS_CA_PATH
+
     private fun rejectForbiddenProfiles(environment: ConfigurableEnvironment) {
         val combined = environment.activeProfiles.filter { it in FORBIDDEN_PROFILES }
         if (combined.isNotEmpty()) fail("active profiles", "lambda cannot be combined with dev, local or test")
@@ -99,12 +102,13 @@ class ProtectedValueEnvironmentPostProcessor(
         val sslmode = params.firstOrNull { it.substringBefore('=').lowercase() == "sslmode" }?.substringAfter('=', "")
         if (sslmode != null && sslmode != SSL_MODE) fail(DB_URL_PROPERTY, "sslmode must be $SSL_MODE")
         val rootCert = params.firstOrNull { it.substringBefore('=').lowercase() == "sslrootcert" }?.substringAfter('=', "")
-        if (rootCert != null && rootCert != LAMBDA_RDS_CA_PATH) {
+        val caPath = rdsCaPath()
+        if (rootCert != null && rootCert != caPath) {
             fail(DB_URL_PROPERTY, "sslrootcert must be the bundled RDS CA")
         }
 
         val kept = params.filter { it.substringBefore('=').lowercase() !in SSL_PARAMS }
-        return (kept + "sslmode=$SSL_MODE" + "sslrootcert=$LAMBDA_RDS_CA_PATH").joinToString(prefix = "$base?", separator = "&")
+        return (kept + "sslmode=$SSL_MODE" + "sslrootcert=$caPath").joinToString(prefix = "$base?", separator = "&")
     }
 
     private data class Ref(val arn: String, val region: String, val key: String?)
@@ -169,6 +173,13 @@ class ProtectedValueEnvironmentPostProcessor(
 
         /** 비밀 읽기 전체 예산. 호출 수와 무관하게 이 시간을 넘지 않는다. */
         val TOTAL_READ_BUDGET: Duration = Duration.ofSeconds(5)
+
+        /**
+         * 시험 전용 주입점: 신뢰할 CA 경로를 시험 CA로 바꾼다(RPL-637 TLS 시험). 운영 코드 경로에서는 null이다.
+         * 환경변수나 Spring 속성으로는 바꿀 수 없다. 시험이 끝나면 null로 되돌린다.
+         */
+        @Volatile
+        var trustedCaPathForTests: String? = null
 
         /** 시험 전용 주입점. 운영 산출물에서는 null 이어야 하며, 시험이 가짜 읽기 구현을 넣을 때만 값을 둔다. */
         @Volatile

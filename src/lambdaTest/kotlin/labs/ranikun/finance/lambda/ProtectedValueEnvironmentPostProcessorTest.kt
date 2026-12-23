@@ -253,6 +253,24 @@ class ProtectedValueEnvironmentPostProcessorTest {
         assertThat(env.getProperty("spring.datasource.url")).isNull()
     }
 
+    /** 시험 CA 주입점은 코드에서만 바뀐다. 바뀐 뒤에는 그 경로만 허용되고, 운영 기본 경로는 거절된다. */
+    @Test
+    fun testCaInjectionAcceptsOnlyTheInjectedPath() {
+        val injected = "/tmp/finance-test-ca.pem"
+        ProtectedValueEnvironmentPostProcessor.trustedCaPathForTests = injected
+        try {
+            val accepted = lambdaEnvironment(defaultRefs(), url = "$plainUrl?sslmode=verify-full&sslrootcert=$injected")
+            run(defaultReader(), accepted)
+            assertThat(accepted.getProperty("spring.datasource.url")).isEqualTo("$plainUrl?sslmode=verify-full&sslrootcert=$injected")
+
+            val defaultPath = lambdaEnvironment(defaultRefs(), url = "$plainUrl?sslmode=verify-full&sslrootcert=/var/task/rds-ca.pem")
+            assertRejectsUrl(defaultPath, "sslrootcert")
+        } finally {
+            ProtectedValueEnvironmentPostProcessor.trustedCaPathForTests = null
+        }
+        assertThat(ProtectedValueEnvironmentPostProcessor.trustedCaPathForTests).isNull()
+    }
+
     // ----- helpers ---------------------------------------------------------------------------
 
     private fun run(reader: SecretStringReader, env: StandardEnvironment) {

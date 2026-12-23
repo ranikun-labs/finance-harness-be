@@ -2,15 +2,19 @@ package labs.ranikun.finance.lambda
 
 import com.amazonaws.services.lambda.runtime.Context
 import org.assertj.core.api.Assertions.assertThat
+import org.assertj.core.api.Assertions.assertThatThrownBy
 import org.flywaydb.core.Flyway
 import org.junit.jupiter.api.Test
 import org.testcontainers.postgresql.PostgreSQLContainer
 import org.testcontainers.utility.DockerImageName
+import org.testcontainers.utility.MountableFile
 import tools.jackson.databind.JsonNode
 import tools.jackson.databind.json.JsonMapper
 import java.io.ByteArrayInputStream
 import java.io.ByteArrayOutputStream
 import java.lang.reflect.Proxy
+import java.sql.DriverManager
+import java.sql.SQLException
 import java.nio.charset.StandardCharsets
 import java.util.Base64
 import java.util.UUID
@@ -259,14 +263,48 @@ class StreamLambdaHandlerTest {
         }
     } as Context
 
+    /** DB 연결이 verify-full로 TLS를 실제로 쓰는지 서버 쪽 기록으로 확인한다(RPL-637 TLS 시험). */
+    @Test
+    fun databaseConnectionIsTlsVerifiedWithTheTestCa() {
+        DriverManager.getConnection(verifiedUrl(tls.caFile.toString()), postgres.username, postgres.password).use { connection ->
+            connection.createStatement().use { statement ->
+                statement.executeQuery("select ssl from pg_stat_ssl where pid = pg_backend_pid()").use { rows ->
+                    assertThat(rows.next()).isTrue()
+                    assertThat(rows.getBoolean(1)).describedAs("TLS session on server").isTrue()
+                }
+            }
+        }
+    }
+
+    /** verify-full의 실제 거절 증거: 서버 인증서가 다른 CA로 서명됐으면 연결이 실패한다. */
+    @Test
+    fun verifyFullRejectsServerCertificateSignedByAnotherCa() {
+        assertThatThrownBy {
+            DriverManager.getConnection(verifiedUrl(tls.wrongCaFile.toString()), postgres.username, postgres.password).close()
+        }.isInstanceOf(SQLException::class.java)
+    }
+
+    private fun verifiedUrl(caPath: String): String =
+        postgres.jdbcUrl.substringBefore('?') + "?sslmode=verify-full&sslrootcert=" + caPath
+
     companion object {
         private const val FIXTURE_SECRET = "lambda-fixture-caller-value-0123456789-abcdef"
 
+        /** 시험 CA와 서버 인증서는 실행마다 임시 폴더에 만든다(저장소에 키를 두지 않는다). */
+        private val tls: TestTlsFixture = TestTlsFixture.create()
+
+        /**
+         * 시험 DB에 TLS를 켠다. 파일은 root로 복사한 뒤 postgres 사용자 소유·600으로 바꾸고, 기본 entrypoint로 서버를 띄운다.
+         */
         private val postgres: PostgreSQLContainer = PostgreSQLContainer(DockerImageName.parse("postgres:18.4-alpine3.24"))
             .withDatabaseName("finance_db")
+            .withCopyFileToContainer(MountableFile.forHostPath(tls.serverCert.toString()), "/ssl-src/server.crt")
+            .withCopyFileToContainer(MountableFile.forHostPath(tls.serverKey.toString()), "/ssl-src/server.key")
+            .withCommand("sh", "-c", TLS_START_COMMAND)
 
         init {
             // 핸들러 클래스(StreamLambdaHandler)는 이 블록보다 먼저 로드되지 않아야 한다. 아래 값이 컨텍스트 초기화 전에 있어야 한다.
+            ProtectedValueEnvironmentPostProcessor.trustedCaPathForTests = tls.caFile.toString()
             postgres.start()
             Flyway.configure()
                 .dataSource(postgres.jdbcUrl, postgres.username, postgres.password)
@@ -289,6 +327,11 @@ class StreamLambdaHandlerTest {
                 }
             }
         }
+
+        private const val TLS_START_COMMAND =
+            "cp /ssl-src/server.crt /ssl-src/server.key /tmp/ && " +
+                "chown postgres:postgres /tmp/server.crt /tmp/server.key && chmod 600 /tmp/server.key && " +
+                "exec docker-entrypoint.sh postgres -c ssl=on -c ssl_cert_file=/tmp/server.crt -c ssl_key_file=/tmp/server.key"
 
         private const val ARN_TRUSTED = "arn:aws:secretsmanager:ap-northeast-2:123456789012:secret:test/trusted"
         private const val ARN_DB = "arn:aws:secretsmanager:ap-northeast-2:123456789012:secret:test/db"
