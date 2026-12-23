@@ -109,17 +109,17 @@ class DynamoDbJournalReadStoreUnitTests {
     }
 
     @Test
-    fun limitOneReadsOnlyOneMinimumBodyBatchNotTheWholeIndexPage() {
+    fun onlyTheRequestedNumberOfBodiesIsReadWhenNothingIsMissing() {
         val live = (0 until 100).map { UUID.fromString("0190e8f0-8a00-7000-8000-%012d".format(3000 + it)) }
         val counters = fakeTable(live.map { Pair(it, "investment") }, deletedIds = emptySet())
 
         val rows = store.findList(owner, cursor = null, limitPlusOne = 1, type = null)
 
         assertThat(rows.map { it.journalId }).containsExactly(live[0])
-        // 색인 Query는 100개를 읽되 본문은 필요 수 1을 하한 25로 올린 한 번만 읽는다. 이전 구현은 100개를 모두 읽고 버렸다.
+        // 색인 Query는 100개를 읽되 빠진 본문이 없으면 본문은 필요한 1개만 읽는다.
         assertThat(counters.queryCalls.get()).isEqualTo(1)
         assertThat(counters.batchCalls.get()).isEqualTo(1)
-        assertThat(counters.batchKeys.get()).isEqualTo(25)
+        assertThat(counters.batchKeys.get()).isEqualTo(1)
     }
 
     @Test
@@ -131,11 +131,32 @@ class DynamoDbJournalReadStoreUnitTests {
         val rows = store.findList(owner, cursor = null, limitPlusOne = 2, type = null)
 
         assertThat(rows.map { it.journalId }).containsExactly(live[0], live[1])
-        // 색인 Query는 100개씩 4회다. 본문은 삭제 300건과 살아 있는 2건을 모두 읽으므로 키 302개를 하한 25 단위로 13회 읽는다.
+        // 색인 Query는 100개씩 4회다. 본문은 삭제 300건과 살아 있는 2건을 모두 읽으므로 키 302개를 읽는다.
+        // 첫 왕복만 필요한 2개를 읽고, 삭제된 본문을 만난 뒤에는 하한 25 단위로 13회 읽는다.
         // 이전 구현은 Query가 limit=2 기준으로 150회였고, 이 구현도 삭제 건수에 비례해 늘지 않는다.
         assertThat(counters.queryCalls.get()).isEqualTo(4)
-        assertThat(counters.batchCalls.get()).isEqualTo(13)
+        assertThat(counters.batchCalls.get()).isEqualTo(14)
         assertThat(counters.batchKeys.get()).isEqualTo(302)
+    }
+
+    /** 색인을 읽은 뒤 본문을 읽기 전에 지워지거나 사라진 저널이 있어도 쪽을 끝까지 넘기면 남은 저널이 한 번씩만 나온다. */
+    @Test
+    fun bodiesMissingBetweenIndexAndBodyReadsAreFilledWithoutGapsOrDuplicates() {
+        val ids = (0 until 130).map { UUID.fromString("0190e8f0-8a00-7000-8000-%012d".format(7000 + it)) }
+        val deleted = setOf(ids[1], ids[40], ids[99], ids[100])
+        val absent = setOf(ids[0], ids[2], ids[41], ids[129])
+        fakeTable(ids.map { Pair(it, "investment") }, deletedIds = deleted, absentIds = absent)
+
+        val seen = ArrayList<UUID>()
+        var cursor: JournalCursor? = null
+        do {
+            val rows = store.findList(owner, cursor, limitPlusOne = 8, type = null)
+            val page = rows.take(7)
+            page.mapTo(seen) { it.journalId }
+            cursor = page.lastOrNull()?.let { JournalCursor(version = 1, type = null, occurredAtUtc = it.occurredAtUtc, journalId = it.journalId) }
+        } while (rows.size == 8)
+
+        assertThat(seen).containsExactlyElementsOf(ids - deleted - absent)
     }
 
     @Test
@@ -209,6 +230,7 @@ class DynamoDbJournalReadStoreUnitTests {
     private fun fakeTable(
         entries: List<Pair<UUID, String>>,
         deletedIds: Set<UUID>,
+        absentIds: Set<UUID> = emptySet(),
         occurredAt: (Int) -> Instant = { index -> Instant.ofEpochSecond(100_000L - index) },
     ): FakeCounters {
         val counters = FakeCounters()
@@ -246,7 +268,8 @@ class DynamoDbJournalReadStoreUnitTests {
             counters.batchCalls.incrementAndGet()
             val keys = invocation.getArgument<BatchGetItemRequest>(0).requestItems()[table]!!.keys()
             counters.batchKeys.addAndGet(keys.size)
-            val items = keys.map { key -> bodies.getValue(UUID.fromString(key["sk"]!!.s().removePrefix("JOURNAL#"))) }
+            val items = keys.map { key -> UUID.fromString(key["sk"]!!.s().removePrefix("JOURNAL#")) }
+                .filter { it !in absentIds }.map(bodies::getValue)
             BatchGetItemResponse.builder().responses(mapOf(table to items)).build()
         }
         return counters
