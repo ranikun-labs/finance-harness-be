@@ -34,7 +34,8 @@ class FinanceTrustedContextFilter(
             return
         }
 
-        if (!targetsFinanceJournal(httpRequest)) {
+        // 공개로 명시한 경로만 신원 검사를 건너뛴다(RPL-645). 나머지는 모두 검사한다(deny-by-default).
+        if (isPublicPath(httpRequest)) {
             chain.doFilter(request, response)
             return
         }
@@ -101,6 +102,8 @@ class FinanceTrustedContextFilter(
             return null
         }
         if (normalizedNames.any { it in FORBIDDEN_IDENTITY_HEADERS }) return null
+        // 대소문자만 다른 같은 신원 헤더가 여럿이면 거절한다(RPL-645). 값 개수 검사 전에 이름 중복부터 본다.
+        if (REQUIRED_HEADERS_LOWERCASE.any { required -> normalizedNames.count { it == required } > 1 }) return null
 
         val values = LinkedHashMap<String, String>(REQUIRED_HEADERS.size)
         var totalBytes = 0
@@ -143,18 +146,29 @@ class FinanceTrustedContextFilter(
      * envelope, and only the supported journal routes pass it. Other Finance routes (for example
      * general-analysis) therefore fail closed with 403 instead of reaching a controller without identity.
      */
-    private fun targetsFinanceJournal(request: HttpServletRequest): Boolean {
-        val rawPath = request.requestURI.removePrefix(request.contextPath)
-        return rawPath == FINANCE_PREFIX || rawPath.startsWith("$FINANCE_PREFIX/") ||
-            request.servletPath == FINANCE_PREFIX || request.servletPath.startsWith("$FINANCE_PREFIX/")
-    }
+    /**
+     * 신원 검사를 건너뛰는 공개 경로. 현재 코드에서 공개인 것은 Spring Boot 기본 오류 경로 `/error` 하나다.
+     * 관리(actuator) 경로는 관리 포트에서만 열리고, 업무 경로는 모두 검사 대상이다. 여기에 경로를 더하려면 근거와 시험이 필요하다.
+     */
+    private fun isPublicPath(request: HttpServletRequest): Boolean =
+        request.requestURI.removePrefix(request.contextPath) == PUBLIC_ERROR_PATH
 
     private fun requestPath(request: HttpServletRequest): String? {
         val rawPath = request.requestURI.removePrefix(request.contextPath)
+        if (!isNormalPath(rawPath)) return null
         val servletPath = request.servletPath
         if (servletPath.isNotEmpty() && (rawPath != servletPath || request.pathInfo != null)) return null
         return rawPath
     }
+
+    /**
+     * 비정상 경로를 업무 코드 앞에서 거절한다: 인코딩된 문자, 세미콜론, 빈 구간, 점 구간, 제어 문자.
+     * 라우팅이 디코딩·정규화한 뒤의 경로와 검사한 경로가 달라지는 것을 막는다.
+     */
+    private fun isNormalPath(rawPath: String): Boolean =
+        rawPath.startsWith("/") && !rawPath.startsWith("//") &&
+            rawPath.none { it == '%' || it == ';' || it == '\\' || it.code < 0x21 || it.code == 0x7f } &&
+            rawPath.split('/').none { it == "." || it == ".." }
 
     private fun isSupportedRoute(method: String, path: String): Boolean = when {
         // 정확한 경로·메서드 하나만 허용한다. 접두사·와일드카드·대소문자 완화 금지(docs/contracts/finance-trusted-context-v1.md).
@@ -189,6 +203,7 @@ class FinanceTrustedContextFilter(
         const val HEADER_SUBJECT = "X-Finance-Subject"
 
         const val FINANCE_PREFIX = "/finance"
+        const val PUBLIC_ERROR_PATH = "/error"
         const val JOURNAL_PATH = "/finance/journals"
         const val DART_EARNINGS_ANALYSIS_PATH = "/finance/dart-earnings/analysis"
         const val MAX_CONTEXT_BYTES = 2048
