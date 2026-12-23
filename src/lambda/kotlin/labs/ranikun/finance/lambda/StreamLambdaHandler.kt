@@ -7,6 +7,7 @@ import com.amazonaws.serverless.proxy.spring.SpringBootLambdaContainerHandler
 import com.amazonaws.services.lambda.runtime.Context
 import com.amazonaws.services.lambda.runtime.RequestStreamHandler
 import labs.ranikun.finance.FinanceHarnessBeApplication
+import java.io.ByteArrayInputStream
 import java.io.InputStream
 import java.io.OutputStream
 
@@ -27,7 +28,13 @@ import java.io.OutputStream
 class StreamLambdaHandler : RequestStreamHandler {
 
     override fun handleRequest(input: InputStream, output: OutputStream, context: Context) {
-        HANDLER.proxyStream(input, output, context)
+        // 라이브러리가 헤더를 합치기 전에 이벤트 원본을 본다(RPL-645). 모호한 신원 봉투는 업무 코드 전에 거절한다.
+        val event = input.readAllBytes()
+        if (LambdaEnvelopeGuard.isAmbiguous(event)) {
+            output.write(LambdaEnvelopeGuard.rejectResponse())
+            return
+        }
+        HANDLER.proxyStream(ByteArrayInputStream(event), output, context)
     }
 
     companion object {
