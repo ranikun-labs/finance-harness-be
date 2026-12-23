@@ -3,6 +3,7 @@ package labs.ranikun.finance.lambda
 import org.springframework.boot.EnvironmentPostProcessor
 import org.springframework.boot.SpringApplication
 import org.springframework.core.env.ConfigurableEnvironment
+import org.springframework.core.env.EnumerablePropertySource
 import org.springframework.core.env.MapPropertySource
 import tools.jackson.core.StreamReadFeature
 import tools.jackson.databind.JsonNode
@@ -36,6 +37,7 @@ class ProtectedValueEnvironmentPostProcessor(
     override fun postProcessEnvironment(environment: ConfigurableEnvironment, application: SpringApplication) {
         if (LAMBDA_PROFILE !in environment.activeProfiles) return
         rejectForbiddenProfiles(environment)
+        rejectDbConnectionOverrides(environment)
 
         val dbUrl = normalizedDbUrl(environment)
 
@@ -44,6 +46,9 @@ class ProtectedValueEnvironmentPostProcessor(
         val refs = parseRefs(rawRefs)
         for (required in REQUIRED_PROPERTIES) {
             if (required !in refs) fail(required, "not declared in $REFS_VARIABLE")
+        }
+        for (property in refs.keys) {
+            if (isForbiddenDbOverride(property)) fail(property, DB_OVERRIDE_REASON)
         }
 
         // 같은 비밀은 한 번만 조회한다. 읽은 문자열은 이 호출 안에서만 쓰고 버린다.
@@ -73,6 +78,19 @@ class ProtectedValueEnvironmentPostProcessor(
 
     /** 운영은 항상 zip 루트 CA다. 시험 주입점은 코드에서만 바꾸며, 환경변수·속성으로는 바꿀 수 없다. */
     private fun rdsCaPath(): String = trustedCaPathForTests ?: LAMBDA_RDS_CA_PATH
+
+    /**
+     * 모든 속성원(환경변수, 시스템 속성, SPRING_APPLICATION_JSON, yml)을 훑어 DB 연결을 바꾸는 이름을 거절한다.
+     * 이름은 느슨한 표기(점·하이픈·밑줄·대소문자)를 모두 같은 키로 본다. 값은 읽지 않는다.
+     */
+    private fun rejectDbConnectionOverrides(environment: ConfigurableEnvironment) {
+        for (source in environment.propertySources) {
+            if (source !is EnumerablePropertySource<*>) continue
+            for (name in source.propertyNames) {
+                if (isForbiddenDbOverride(name)) fail(name, DB_OVERRIDE_REASON)
+            }
+        }
+    }
 
     private fun rejectForbiddenProfiles(environment: ConfigurableEnvironment) {
         val combined = environment.activeProfiles.filter { it in FORBIDDEN_PROFILES }
@@ -170,6 +188,41 @@ class ProtectedValueEnvironmentPostProcessor(
         const val LAMBDA_RDS_CA_PATH = "/var/task/rds-ca.pem"
         private val SSL_PARAMS = setOf("sslmode", "sslrootcert")
         private val SSL_BYPASS_PARAMS = setOf("ssl", "sslfactory", "sslfactoryarg", "sslhostnameverifier")
+
+        private const val DB_OVERRIDE_REASON = "DB connection override is not allowed"
+        private const val DATASOURCE_KEY = "springdatasource"
+        private const val HIKARI_KEY = "hikari"
+        private const val DATA_SOURCE_PROPERTIES_KEY = "datasourceproperties"
+
+        /** 정규화된 키(소문자·영숫자만)에서 Hikari가 URL·자격·드라이버를 덮는 이름들. */
+        private val HIKARI_FORBIDDEN = setOf(
+            "jdbcurl", "password", "username", "user", "datasourceclassname", "datasourcejndi", "driverclassname",
+        )
+        private val DATA_SOURCE_PROPERTIES_FORBIDDEN = setOf("password", "user", "username", "url")
+
+        /** Spring DataSource 최상위에서 다른 드라이버·구현·JNDI로 바꾸는 이름. */
+        private val TOP_LEVEL_FORBIDDEN = setOf("driverclassname", "type", "jndiname")
+
+        /**
+         * 이름이 DB 연결을 바꾸는지 판정한다. 점·하이픈·밑줄 차이와 대소문자를 무시한다.
+         * 막는 대상: Hikari의 jdbc-url·비밀번호·사용자·데이터소스 클래스·JNDI·드라이버, data-source-properties의 ssl* 전부와
+         * password·user·username·url, 최상위 driver-class-name·type·jndi-name·xa.*.
+         */
+        internal fun isForbiddenDbOverride(name: String): Boolean {
+            val key = name.lowercase().filter { it.isLetterOrDigit() }
+            if (!key.startsWith(DATASOURCE_KEY)) return false
+            val rest = key.removePrefix(DATASOURCE_KEY)
+            if (rest.startsWith(HIKARI_KEY)) {
+                val hikari = rest.removePrefix(HIKARI_KEY)
+                if (hikari in HIKARI_FORBIDDEN) return true
+                if (hikari.startsWith(DATA_SOURCE_PROPERTIES_KEY)) {
+                    val tail = hikari.removePrefix(DATA_SOURCE_PROPERTIES_KEY)
+                    return tail.startsWith("ssl") || tail in DATA_SOURCE_PROPERTIES_FORBIDDEN
+                }
+                return false
+            }
+            return rest in TOP_LEVEL_FORBIDDEN || rest.startsWith("xa")
+        }
 
         /** 비밀 읽기 전체 예산. 호출 수와 무관하게 이 시간을 넘지 않는다. */
         val TOTAL_READ_BUDGET: Duration = Duration.ofSeconds(5)

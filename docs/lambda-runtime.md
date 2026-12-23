@@ -45,10 +45,11 @@ ECS 배포는 그대로 두고, 같은 코드를 AWS Lambda에서 실행할 수 
 
 ## DB 연결 TLS와 프로필 (RPL-637 후속)
 - 프로필: `lambda`는 `dev`·`local`·`test`와 함께 활성화되면 시작을 거절한다(`ProtectedValueEnvironmentPostProcessor`, 비밀 읽기보다 먼저 확인).
+- 시작 때 확정하는 연결 값과 우회 차단 목록은 `ProtectedValueEnvironmentPostProcessor`가 소유한다. 아래 목록에 없는 경로(예: 실제로 만들어진 HikariDataSource 객체 검사)는 시작 때 확인하지 않는다(알려진 한계).
 - `spring.datasource.url`은 시작 때 확정한다. `sslmode=verify-full`과 `sslrootcert=/var/task/rds-ca.pem`을 채우고, 값이 없으면 추가한다.
 - 거절 대상: 더 약한 `sslmode`(disable·allow·prefer·require·verify-ca), 다른 `sslrootcert` 경로, `ssl`·`sslfactory`·`sslfactoryarg`·`sslhostnameverifier` 파라미터, 같은 TLS 파라미터의 중복, `jdbc:postgresql://`이 아닌 URL, URL 없음.
 - CA 파일: Lambda zip 루트의 `rds-ca.pem`만이다. 원본은 `docker/rds-ap-northeast-2-bundle.pem`(SHA-256 `913fb5b814f17af79d4c1622584a8d0ceddf5b0d76fe353d0c7d1186cdd6b229`)이며 ECS 이미지·bootJar에는 넣지 않는다. 새로 내려받은 파일이 아니라 저장소에 있던 파일이다.
-- 시험 DB(Testcontainers PostgreSQL)는 TLS가 없어 강제된 URL로 연결되지 않는다. 따라서 Docker 기반 `StreamLambdaHandlerTest`는 TLS를 제공하는 시험 DB가 준비되기 전까지 실패한다. 이는 설계에 따른 예상 결과이며 우회하지 않았다.
+- 시험 DB(Testcontainers PostgreSQL)는 `ssl=on`으로 띄우고, 시험 실행마다 임시 폴더에 만든 시험 CA로 `verify-full` 연결한다(저장소에 키를 두지 않는다). 시험 CA 경로는 코드 전용 시험 주입점(`trustedCaPathForTests`)으로만 바뀌며 환경변수로는 바꿀 수 없다. PR CI의 Lambda 시험 step이 이 구성으로 통과한다(검증 run 51370728670, 2026-12-23). DB 연결 우회 이름(Hikari의 jdbc-url·password·username·driver, data-source-properties의 ssl*, 최상위 driver-class-name·type·jndi·xa)은 모든 속성원과 비밀 참조 키에서 거절한다.
 
 ## DB 풀 설정 우선순위
 - `application-lambda.yml`의 `spring.datasource.hikari.*` 값(maximum-pool-size는 `FINANCE_DB_POOL_MAX_SIZE`, 기본 2, minimum-idle 0, idle-timeout 60000, max-lifetime 600000, connection-timeout 5000)은 기본값이다.
