@@ -43,6 +43,16 @@ ECS 배포는 그대로 두고, 같은 코드를 AWS Lambda에서 실행할 수 
 - 중복 키: `APP_PROTECTED_VALUE_REFS`에 같은 속성 이름이 두 번 나오면 시작을 거절한다(오류 문구에 키 이름·값 없음).
 - 평문 환경변수 `FINANCE_TRUSTED_CONTEXT_SERVICE_SECRET`는 더 이상 쓰지 않는다.
 
+## SSM Parameter Store 참조 (RPL-636)
+- `APP_PROTECTED_VALUE_REFS`의 참조는 두 가지다. Secrets Manager `arn:aws:secretsmanager:...[#키]`, 또는 SSM `arn:aws:ssm:<리전>:<12자리 계정>:parameter/ranikun/<env>/<service>/<key>`.
+- SSM 참조에는 `#키`가 없다. 값 1개당 SecureString 파라미터 1개다. 형식이 맞지 않으면(`#키` 포함, 다른 경로) 시작을 거절한다.
+- 읽기: GetParameters, WithDecryption=true. 같은 리전의 같은 이름은 한 번만 조회하고, 한 번에 최대 10개씩 나눈다. 응답은 요청 순서가 아니므로 이름으로 대응시킨다.
+- 거절(시작 중단, 오류에는 속성 이름과 사유만): InvalidParameters에 있음, 응답에 없음, SecureString이 아님(String 등), 빈 값, `PLACEHOLDER`로 시작하거나 `REPLACE_ME`인 자리표시 값, 권한 거절·시간 초과 등 읽기 실패.
+- 제한 시간: Secrets Manager와 SSM 읽기가 전체 5초 예산을 공유한다. 호출 전후에 예산을 확인하고, 넘으면 시작을 멈춘다.
+- 엔드포인트는 코드에 고정하지 않는다. IPv6·듀얼스택은 SDK 표준 설정(예: `AWS_USE_DUALSTACK_ENDPOINT`)을 따른다.
+- SDK `ssm`은 lambda 소스셋에만 들어간다(`lambdaImplementation`). ECS·bootJar에는 없다.
+- 실제 AWS 호출 시험은 하지 않았다(NOT_RUN). 가짜 구현 시험(`SsmReferenceTest`)만 있다.
+
 ## DB 연결 TLS와 프로필 (RPL-637 후속)
 - 프로필: `lambda`는 `dev`·`local`·`test`와 함께 활성화되면 시작을 거절한다(`ProtectedValueEnvironmentPostProcessor`, 비밀 읽기보다 먼저 확인).
 - `spring.datasource.url`은 시작 때 확정한다. `sslmode=verify-full`과 `sslrootcert=/var/task/rds-ca.pem`을 채우고, 값이 없으면 추가한다.

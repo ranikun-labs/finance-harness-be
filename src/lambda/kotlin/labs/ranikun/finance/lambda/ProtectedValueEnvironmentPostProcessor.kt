@@ -10,21 +10,24 @@ import tools.jackson.databind.json.JsonMapper
 import java.time.Duration
 
 /**
- * Lambda 시작 시 보호 값(비밀)과 DB 연결 TLS 설정을 확정한다(RPL-637).
+ * Lambda 시작 시 보호 값(비밀)과 DB 연결 TLS 설정을 확정한다(RPL-637, RPL-636).
  *
  * 1) 프로필: `lambda`는 `dev`·`local`·`test`와 함께 활성화되면 시작을 거절한다.
  * 2) DB 연결: `spring.datasource.url`은 `sslmode=verify-full`과 Lambda zip 루트의 RDS CA(`/var/task/rds-ca.pem`)를 쓴다.
- *    주소에 없으면 채우고, 더 약한 `sslmode`·다른 CA 경로·SSL 우회 파라미터가 있으면 거절한다.
- * 3) 비밀: 고정 계약 `APP_PROTECTED_VALUE_REFS` = JSON 객체 `{"<Spring 속성 이름>": "<ARN>" 또는 "<ARN>#<JSON 키>"}`.
- *    - 같은 키가 두 번 나오면 거절한다(마지막 값이 조용히 이기지 않게 한다).
- *    - 같은 비밀(ARN)은 한 번만 조회한다.
- *    - 비밀 읽기 전체가 하나의 제한 시간(5초)을 공유한다. 남은 시간을 호출마다 넘기고, 예산을 넘으면 시작을 멈춘다.
- * 4) 오류 문구에는 속성 이름과 짧은 사유만 남긴다. 값·ARN·URL·응답 본문은 남기지 않는다.
+ *    주소에 없으면 채우고, 더 약한 값이나 SSL 우회 파라미터가 있으면 거절한다.
+ * 3) 비밀: 고정 계약 `APP_PROTECTED_VALUE_REFS` = JSON 객체 `{"<Spring 속성 이름>": "<참조>"}`.
+ *    참조는 둘 중 하나다.
+ *    - Secrets Manager: `arn:aws:secretsmanager:...` 또는 `...#<JSON 키>`.
+ *    - SSM Parameter Store(SecureString): `arn:aws:ssm:<region>:<12자리 계정>:parameter/ranikun/<env>/<service>/<key>`. `#key`는 없다.
+ *    - 같은 비밀·파라미터는 한 번만 조회한다. SSM은 GetParameters(WithDecryption)로 최대 10개씩 나눠 읽는다.
+ *    - 중복 키는 거절한다. 모든 읽기가 하나의 전체 제한 시간(5초)을 공유한다.
+ * 4) 오류 문구에는 속성 이름과 짧은 사유만 남긴다. 값·ARN·계정·URL·응답 본문·원인 예외는 남기지 않는다.
  *
  * `lambda` 프로필에서만 동작한다. ECS 등 다른 실행에는 영향이 없다.
  */
 class ProtectedValueEnvironmentPostProcessor(
     private val readerFactory: () -> SecretStringReader = { readerOverride ?: AwsSecretStringReader() },
+    private val ssmReaderFactory: () -> SecureParameterReader = { ssmReaderOverride ?: AwsSecureParameterReader() },
     private val totalBudget: Duration = TOTAL_READ_BUDGET,
     private val clock: () -> Long = System::nanoTime,
 ) : EnvironmentPostProcessor {
@@ -46,38 +49,100 @@ class ProtectedValueEnvironmentPostProcessor(
             if (required !in refs) fail(required, "not declared in $REFS_VARIABLE")
         }
 
-        // 같은 비밀은 한 번만 조회한다. 읽은 문자열은 이 호출 안에서만 쓰고 버린다.
+        val deadline = clock() + totalBudget.toNanos()
+        val values = LinkedHashMap<String, String>()
+
+        // Secrets Manager: 같은 비밀(ARN)은 한 번만 조회한다. 읽은 문자열은 이 호출 안에서만 쓰고 버린다.
         val reader by lazy { readerFactory() }
         val secretStrings = HashMap<String, String>()
-        val resolved = LinkedHashMap<String, String>()
-        val deadline = clock() + totalBudget.toNanos()
+        val ssmRefs = LinkedHashMap<String, ParamRef>()
         for ((property, ref) in refs) {
+            if (ref is ParamRef) {
+                ssmRefs[property] = ref
+                continue
+            }
+            ref as SecretRef
             val secretString = secretStrings.getOrPut(ref.arn) {
-                val remaining = deadline - clock()
-                if (remaining <= 0) fail("secret reads", "total time limit exceeded")
+                val budget = remainingBudget(deadline)
                 val value = try {
-                    reader.read(ref.arn, ref.region, Duration.ofNanos(remaining))
+                    reader.read(ref.arn, ref.region, budget)
                 } catch (e: Exception) {
                     fail(property, "read failed: ${e::class.java.simpleName}")
                 }
-                if (clock() > deadline) fail("secret reads", "total time limit exceeded")
+                checkNotOver(deadline)
                 value ?: fail(property, "secret has no string value")
             }
-            resolved[property] = valueOf(property, secretString, ref.key)
+            values[property] = valueOf(property, secretString, ref.key)
         }
-        if (resolved.values.any { it.isBlank() }) fail("protected values", "blank value")
 
-        resolved[DB_URL_PROPERTY] = dbUrl
-        environment.propertySources.addFirst(MapPropertySource(SOURCE_NAME, resolved.toMap()))
+        // SSM Parameter Store: 리전별로 같은 이름은 한 번만, 한 번에 최대 10개씩 읽는다.
+        readSsmParameters(ssmRefs, deadline, values)
+
+        if (values.values.any { it.isBlank() }) fail("protected values", "blank value")
+
+        values[DB_URL_PROPERTY] = dbUrl
+        environment.propertySources.addFirst(MapPropertySource(SOURCE_NAME, values.toMap()))
     }
 
-    /** 운영은 항상 zip 루트 CA다. 시험 주입점은 코드에서만 바꾸며, 환경변수·속성으로는 바꿀 수 없다. */
-    private fun rdsCaPath(): String = trustedCaPathForTests ?: LAMBDA_RDS_CA_PATH
+    private fun readSsmParameters(
+        ssmRefs: Map<String, ParamRef>,
+        deadline: Long,
+        values: MutableMap<String, String>,
+    ) {
+        if (ssmRefs.isEmpty()) return
+        val reader by lazy { ssmReaderFactory() }
+        // 리전 → 파라미터 이름 → 이 이름을 쓰는 속성들. 같은 이름은 한 번만 조회하고 값을 모든 속성에 준다.
+        val byRegion = LinkedHashMap<String, LinkedHashMap<String, MutableList<String>>>()
+        for ((property, ref) in ssmRefs) {
+            byRegion.getOrPut(ref.region) { LinkedHashMap() }.getOrPut(ref.name) { mutableListOf() }.add(property)
+        }
+        for ((region, propertiesByName) in byRegion) {
+            for (batch in propertiesByName.keys.chunked(SSM_BATCH_SIZE)) {
+                val firstProperty = propertiesByName.getValue(batch.first()).first()
+                val budget = remainingBudget(deadline)
+                val result = try {
+                    reader.read(batch, region, budget)
+                } catch (e: Exception) {
+                    fail(firstProperty, "read failed: ${e::class.java.simpleName}")
+                }
+                checkNotOver(deadline)
+                // 응답은 요청 순서가 아니라 이름으로 대응시킨다(GetParameters 응답은 알파벳 순서다).
+                for (name in batch) {
+                    val properties = propertiesByName.getValue(name)
+                    val property = properties.first()
+                    if (name in result.invalid) fail(property, "parameter invalid or not found")
+                    val parameter = result.parameters[name] ?: fail(property, "missing in response")
+                    if (parameter.type != SECURE_STRING_TYPE) fail(property, "parameter is not a SecureString")
+                    val value = parameter.value
+                    if (value.isNullOrBlank()) fail(property, "parameter value is empty")
+                    if (value.startsWith(PLACEHOLDER_PREFIX) || value == REPLACE_ME) {
+                        fail(property, "parameter holds a placeholder value")
+                    }
+                    for (p in properties) values[p] = value
+                }
+            }
+        }
+    }
+
+    /** 남은 시간을 돌려준다. 예산이 이미 없으면 시작을 멈춘다. */
+    private fun remainingBudget(deadline: Long): Duration {
+        val remaining = deadline - clock()
+        if (remaining <= 0) fail("secret reads", "total time limit exceeded")
+        return Duration.ofNanos(remaining)
+    }
+
+    /** 호출이 끝난 뒤 예산을 넘었으면 성공한 값이라도 시작을 멈춘다. */
+    private fun checkNotOver(deadline: Long) {
+        if (clock() > deadline) fail("secret reads", "total time limit exceeded")
+    }
 
     private fun rejectForbiddenProfiles(environment: ConfigurableEnvironment) {
         val combined = environment.activeProfiles.filter { it in FORBIDDEN_PROFILES }
         if (combined.isNotEmpty()) fail("active profiles", "lambda cannot be combined with dev, local or test")
     }
+
+    /** 운영은 항상 zip 루트 CA다. 시험 주입점은 코드에서만 바꾸며, 환경변수·속성으로는 바꿀 수 없다. */
+    private fun rdsCaPath(): String = trustedCaPathForTests ?: LAMBDA_RDS_CA_PATH
 
     /**
      * DB URL의 TLS 설정을 확정한다. 약한 값은 고치지 않고 거절한다. 값이 없는 항목만 채운다.
@@ -101,8 +166,8 @@ class ProtectedValueEnvironmentPostProcessor(
         }
         val sslmode = params.firstOrNull { it.substringBefore('=').lowercase() == "sslmode" }?.substringAfter('=', "")
         if (sslmode != null && sslmode != SSL_MODE) fail(DB_URL_PROPERTY, "sslmode must be $SSL_MODE")
-        val rootCert = params.firstOrNull { it.substringBefore('=').lowercase() == "sslrootcert" }?.substringAfter('=', "")
         val caPath = rdsCaPath()
+        val rootCert = params.firstOrNull { it.substringBefore('=').lowercase() == "sslrootcert" }?.substringAfter('=', "")
         if (rootCert != null && rootCert != caPath) {
             fail(DB_URL_PROPERTY, "sslrootcert must be the bundled RDS CA")
         }
@@ -111,7 +176,13 @@ class ProtectedValueEnvironmentPostProcessor(
         return (kept + "sslmode=$SSL_MODE" + "sslrootcert=$caPath").joinToString(prefix = "$base?", separator = "&")
     }
 
-    private data class Ref(val arn: String, val region: String, val key: String?)
+    private sealed interface Ref
+
+    /** Secrets Manager 참조. */
+    private data class SecretRef(val arn: String, val region: String, val key: String?) : Ref
+
+    /** SSM Parameter Store 참조. [name]은 `/ranikun/<env>/<service>/<key>` 형태의 파라미터 이름이다. */
+    private data class ParamRef(val name: String, val region: String) : Ref
 
     private fun parseRefs(raw: String): Map<String, Ref> {
         val root = try {
@@ -135,8 +206,12 @@ class ProtectedValueEnvironmentPostProcessor(
     }
 
     private fun parseRef(property: String, text: String): Ref {
-        val match = REF_PATTERN.matchEntire(text) ?: fail(property, "invalid secret reference")
-        return Ref(arn = match.groupValues[1], region = match.groupValues[2], key = match.groupValues[3].ifEmpty { null })
+        if (text.startsWith(ARN_PREFIX) && text.contains(SSM_ARN_MARKER)) {
+            val match = SSM_REF_PATTERN.matchEntire(text) ?: fail(property, "invalid parameter reference")
+            return ParamRef(name = "/" + match.groupValues[3], region = match.groupValues[1])
+        }
+        val match = SECRET_REF_PATTERN.matchEntire(text) ?: fail(property, "invalid secret reference")
+        return SecretRef(arn = match.groupValues[1], region = match.groupValues[2], key = match.groupValues[3].ifEmpty { null })
     }
 
     private fun valueOf(property: String, secretString: String, key: String?): String {
@@ -154,7 +229,7 @@ class ProtectedValueEnvironmentPostProcessor(
         return field.asString()
     }
 
-    /** 오류 문구에는 속성 이름과 짧은 사유만 담는다. 값·ARN·URL·응답 본문은 담지 않는다. */
+    /** 오류 문구에는 속성 이름과 짧은 사유만 담는다. 값·ARN·계정·URL·응답 본문은 담지 않는다. 원인 예외는 연결하지 않는다. */
     private fun fail(subject: String, reason: String): Nothing =
         throw ProtectedValueException("protected value load stopped at [$subject]: $reason")
 
@@ -171,8 +246,14 @@ class ProtectedValueEnvironmentPostProcessor(
         private val SSL_PARAMS = setOf("sslmode", "sslrootcert")
         private val SSL_BYPASS_PARAMS = setOf("ssl", "sslfactory", "sslfactoryarg", "sslhostnameverifier")
 
-        /** 비밀 읽기 전체 예산. 호출 수와 무관하게 이 시간을 넘지 않는다. */
+        /** 비밀 읽기 전체 예산. Secrets Manager와 SSM 읽기가 함께 쓴다. 호출 수와 무관하게 이 시간을 넘지 않는다. */
         val TOTAL_READ_BUDGET: Duration = Duration.ofSeconds(5)
+
+        /** SSM GetParameters 한 번의 최대 이름 수. */
+        const val SSM_BATCH_SIZE = 10
+        const val SECURE_STRING_TYPE = "SecureString"
+        const val PLACEHOLDER_PREFIX = "PLACEHOLDER"
+        const val REPLACE_ME = "REPLACE_ME"
 
         /**
          * 시험 전용 주입점: 신뢰할 CA 경로를 시험 CA로 바꾼다(RPL-637 TLS 시험). 운영 코드 경로에서는 null이다.
@@ -184,14 +265,27 @@ class ProtectedValueEnvironmentPostProcessor(
         /** 시험 전용 주입점. 운영 산출물에서는 null 이어야 하며, 시험이 가짜 읽기 구현을 넣을 때만 값을 둔다. */
         @Volatile
         var readerOverride: SecretStringReader? = null
+
+        /** 시험 전용 주입점(SSM). 운영 산출물에서는 null 이어야 한다. */
+        @Volatile
+        var ssmReaderOverride: SecureParameterReader? = null
+
         const val REFS_VARIABLE = "APP_PROTECTED_VALUE_REFS"
         const val SOURCE_NAME = "labs.ranikun.finance.lambda.protected-values"
 
         /** 필수 비밀: 없으면 시작하지 않는다. */
         val REQUIRED_PROPERTIES = listOf("finance.auth.trusted-context.service-secret", "spring.datasource.password")
 
-        private val REF_PATTERN = Regex(
+        private const val ARN_PREFIX = "arn:aws"
+        private const val SSM_ARN_MARKER = ":ssm:"
+
+        private val SECRET_REF_PATTERN = Regex(
             """(arn:aws(?:-[a-z]+)*:secretsmanager:([a-z]{2}(?:-[a-z]+)+-\d):\d{12}:secret:[^#\s]+)(?:#([^#\s]+))?""",
+        )
+
+        /** 그룹 1: 리전, 그룹 2: 계정(사용하지 않는다·기록하지 않는다), 그룹 3: `ranikun/<env>/<service>/<key>`. */
+        private val SSM_REF_PATTERN = Regex(
+            """arn:aws(?:-[a-z]+)*:ssm:([a-z]{2}(?:-[a-z]+)+-\d):(\d{12}):parameter/(ranikun/[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+)""",
         )
     }
 }
