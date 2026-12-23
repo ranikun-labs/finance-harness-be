@@ -25,7 +25,8 @@ class SsmReferenceTest {
     private fun ssmArn(key: String, region: String = "ap-northeast-2") =
         "arn:aws:ssm:$region:123456789012:parameter/ranikun/dev/svc/$key"
 
-    private fun ssmName(key: String) = "/ranikun/dev/svc/$key"
+    /** 요청 항목은 ARN이므로 기본 리전·계정의 ARN을 돌려준다. */
+    private fun ssmName(key: String) = ssmArn(key)
 
     private fun refs(vararg pairs: Pair<String, String>): String =
         pairs.joinToString(prefix = "{", postfix = "}") { (name, ref) -> "\"$name\":\"$ref\"" }
@@ -117,6 +118,17 @@ class SsmReferenceTest {
         assertThat(env.getProperty("app.z")).isEqualTo("value-of-z-0123456789abcdef")
     }
 
+    /** 수정 전 확인용: 참조 계정이 실행 계정과 다르면 거절해야 한다. 수정 전에는 계정을 버려 통과한다. */
+    @Test
+    fun referenceAccountMustMatchTheReturnedParameterAccount() {
+        val name = ssmName("acct")
+        val ssm = FakeSsm(mapOf(name to ok(name)))
+        val env = env(refs(*baseRefs("app.key" to "arn:aws:ssm:ap-northeast-2:999999999999:parameter/ranikun/dev/svc/acct")))
+        assertThatThrownBy { processor(ssm).postProcessEnvironment(env, SpringApplication()) }
+            .isInstanceOf(ProtectedValueException::class.java)
+            .hasMessageContaining("app.key")
+    }
+
     @Test
     fun missingFromResponseStopsStartupAndNamesOnlyTheProperty() {
         val ssm = FakeSsm(emptyMap())
@@ -179,7 +191,11 @@ class SsmReferenceTest {
         var now = 0L
         val names = listOf("a", "b", "c")
         val ssm = FakeSsm(
-            names.associate { ssmName(it) to ok(ssmName(it)) },
+            mapOf(
+                ssmArn("a", "ap-northeast-2") to ok(ssmArn("a", "ap-northeast-2")),
+                ssmArn("b", "ap-northeast-1") to ok(ssmArn("b", "ap-northeast-1")),
+                ssmArn("c", "us-east-1") to ok(ssmArn("c", "us-east-1")),
+            ),
             onCall = { now += 400_000_000L },
         )
         val env = env(
@@ -223,6 +239,71 @@ class SsmReferenceTest {
         assertThat(env.getProperty("spring.datasource.password")).isEqualTo(dbPassword)
     }
 
+    /** 다른 계정의 응답 ARN은 요청한 참조와 다르므로 거절한다. */
+    @Test
+    fun responseFromAnotherAccountIsRejected() {
+        val requested = ssmArn("k")
+        val other = "arn:aws:ssm:ap-northeast-2:999999999999:parameter/ranikun/dev/svc/k"
+        val ssm = FakeSsm(mapOf(requested to ok(other)))
+        val env = env(refs(*baseRefs("app.key" to requested)))
+        assertThatThrownBy { processor(ssm).postProcessEnvironment(env, SpringApplication()) }
+            .isInstanceOf(ProtectedValueException::class.java)
+            .hasMessageContaining("app.key")
+            .hasMessageNotContaining("999999999999")
+            .hasMessageNotContaining(ssmValue)
+    }
+
+    /** 응답에 ARN이 없으면 대조할 수 없으므로 거절한다. */
+    @Test
+    fun responseWithoutArnIsRejected() {
+        val requested = ssmArn("noarn")
+        val ssm = FakeSsm(mapOf(requested to SsmParameterValue(null, "SecureString", ssmValue)))
+        val env = env(refs(*baseRefs("app.key" to requested)))
+        assertThatThrownBy { processor(ssm).postProcessEnvironment(env, SpringApplication()) }
+            .hasMessageContaining("app.key")
+            .hasMessageNotContaining(ssmValue)
+    }
+
+    /** 같은 이름이라도 계정이 다르면 별개다. 한쪽 값으로 다른 쪽을 채우지 않는다. */
+    @Test
+    fun sameNameInAnotherAccountIsNotFilledFromTheExecutingAccount() {
+        val mine = "arn:aws:ssm:ap-northeast-2:123456789012:parameter/ranikun/dev/svc/shared"
+        val theirs = "arn:aws:ssm:ap-northeast-2:999999999999:parameter/ranikun/dev/svc/shared"
+        val ssm = FakeSsm(mapOf(mine to ok(mine)))
+        val env = env(refs(*baseRefs("app.mine" to mine, "app.theirs" to theirs)))
+        assertThatThrownBy { processor(ssm).postProcessEnvironment(env, SpringApplication()) }
+            .hasMessageContaining("app.theirs")
+            .hasMessageNotContaining("999999999999")
+        assertThat(ssm.calls.flatten()).containsExactlyInAnyOrder(mine, theirs)
+    }
+
+    /** 같은 이름이 다른 리전이면 리전마다 따로 읽고 각 속성에 자기 값을 준다. */
+    @Test
+    fun sameNameInAnotherRegionGetsItsOwnValue() {
+        val east = "arn:aws:ssm:ap-northeast-2:123456789012:parameter/ranikun/dev/svc/region-key"
+        val tokyo = "arn:aws:ssm:ap-northeast-1:123456789012:parameter/ranikun/dev/svc/region-key"
+        val ssm = FakeSsm(
+            mapOf(
+                east to ok(east, value = "seoul-value-0123456789abcdefgh"),
+                tokyo to ok(tokyo, value = "tokyo-value-0123456789abcdefgh"),
+            ),
+        )
+        val env = env(refs(*baseRefs("app.seoul" to east, "app.tokyo" to tokyo)))
+        processor(ssm).postProcessEnvironment(env, SpringApplication())
+        assertThat(env.getProperty("app.seoul")).isEqualTo("seoul-value-0123456789abcdefgh")
+        assertThat(env.getProperty("app.tokyo")).isEqualTo("tokyo-value-0123456789abcdefgh")
+        assertThat(ssm.calls).hasSize(2)
+    }
+
+    /** 로그에 찍힐 수 있는 응답 객체의 문자열에는 값과 ARN이 없다. */
+    @Test
+    fun responseObjectsHideTheValueAndArnInToString() {
+        val value = SsmParameterValue("arn:aws:ssm:ap-northeast-2:123456789012:parameter/x", "SecureString", ssmValue)
+        assertThat(value.toString()).doesNotContain(ssmValue, "123456789012", "parameter/x")
+        val batch = SsmBatchResult(mapOf("k" to value), setOf("bad"))
+        assertThat(batch.toString()).doesNotContain(ssmValue, "123456789012", "parameter/x")
+    }
+
     // ----- fakes -----------------------------------------------------------------------------
 
     private class SsmAccessDenied(message: String) : RuntimeException(message)
@@ -245,8 +326,9 @@ class SsmReferenceTest {
             budgets += timeout
             onCall()
             failure?.let { throw it }
+            // 실제 응답처럼 응답 ARN으로 키를 잡는다. 값에 다른 ARN이 있으면 요청한 ARN은 찾지 못한 것이다.
             return SsmBatchResult(
-                parameters = names.mapNotNull { n -> values[n]?.let { n to it } }.toMap(),
+                parameters = names.mapNotNull { n -> values[n] }.filter { it.arn != null }.associateBy { it.arn!! },
                 invalid = names.filter { it in invalid }.toSet(),
             )
         }

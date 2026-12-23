@@ -75,7 +75,7 @@ class ProtectedValueEnvironmentPostProcessor(
             values[property] = valueOf(property, secretString, ref.key)
         }
 
-        // SSM Parameter Store: 리전별로 같은 이름은 한 번만, 한 번에 최대 10개씩 읽는다.
+        // SSM Parameter Store: 리전별로 같은 ARN은 한 번만, 한 번에 최대 10개씩 읽는다.
         readSsmParameters(ssmRefs, deadline, values)
 
         if (values.values.any { it.isBlank() }) fail("protected values", "blank value")
@@ -91,14 +91,14 @@ class ProtectedValueEnvironmentPostProcessor(
     ) {
         if (ssmRefs.isEmpty()) return
         val reader by lazy { ssmReaderFactory() }
-        // 리전 → 파라미터 이름 → 이 이름을 쓰는 속성들. 같은 이름은 한 번만 조회하고 값을 모든 속성에 준다.
+        // 리전 → 파라미터 ARN → 이 ARN을 쓰는 속성들. ARN에는 계정이 포함되므로 다른 계정·리전은 서로 다른 항목이다.
         val byRegion = LinkedHashMap<String, LinkedHashMap<String, MutableList<String>>>()
         for ((property, ref) in ssmRefs) {
-            byRegion.getOrPut(ref.region) { LinkedHashMap() }.getOrPut(ref.name) { mutableListOf() }.add(property)
+            byRegion.getOrPut(ref.region) { LinkedHashMap() }.getOrPut(ref.arn) { mutableListOf() }.add(property)
         }
-        for ((region, propertiesByName) in byRegion) {
-            for (batch in propertiesByName.keys.chunked(SSM_BATCH_SIZE)) {
-                val firstProperty = propertiesByName.getValue(batch.first()).first()
+        for ((region, propertiesByArn) in byRegion) {
+            for (batch in propertiesByArn.keys.chunked(SSM_BATCH_SIZE)) {
+                val firstProperty = propertiesByArn.getValue(batch.first()).first()
                 val budget = remainingBudget(deadline)
                 val result = try {
                     reader.read(batch, region, budget)
@@ -106,12 +106,13 @@ class ProtectedValueEnvironmentPostProcessor(
                     fail(firstProperty, "read failed: ${e::class.java.simpleName}")
                 }
                 checkNotOver(deadline)
-                // 응답은 요청 순서가 아니라 이름으로 대응시킨다(GetParameters 응답은 알파벳 순서다).
-                for (name in batch) {
-                    val properties = propertiesByName.getValue(name)
+                // 응답은 요청 순서가 아니라 ARN으로 대응시킨다. 응답 ARN이 없거나 다르면 찾지 못한 것으로 거절한다.
+                for (arn in batch) {
+                    val properties = propertiesByArn.getValue(arn)
                     val property = properties.first()
-                    if (name in result.invalid) fail(property, "parameter invalid or not found")
-                    val parameter = result.parameters[name] ?: fail(property, "missing in response")
+                    if (arn in result.invalid) fail(property, "parameter invalid or not found")
+                    val parameter = result.parameters[arn] ?: fail(property, "missing in response or ARN differs")
+                    if (parameter.arn != arn) fail(property, "missing in response or ARN differs")
                     if (parameter.type != SECURE_STRING_TYPE) fail(property, "parameter is not a SecureString")
                     val value = parameter.value
                     if (value.isNullOrBlank()) fail(property, "parameter value is empty")
@@ -181,8 +182,8 @@ class ProtectedValueEnvironmentPostProcessor(
     /** Secrets Manager 참조. */
     private data class SecretRef(val arn: String, val region: String, val key: String?) : Ref
 
-    /** SSM Parameter Store 참조. [name]은 `/ranikun/<env>/<service>/<key>` 형태의 파라미터 이름이다. */
-    private data class ParamRef(val name: String, val region: String) : Ref
+    /** SSM Parameter Store 참조. [arn]은 참조 문자열 그대로다(계정 포함). 요청과 응답 대조에 이 값을 쓴다. */
+    private data class ParamRef(val arn: String, val region: String) : Ref
 
     private fun parseRefs(raw: String): Map<String, Ref> {
         val root = try {
@@ -208,7 +209,8 @@ class ProtectedValueEnvironmentPostProcessor(
     private fun parseRef(property: String, text: String): Ref {
         if (text.startsWith(ARN_PREFIX) && text.contains(SSM_ARN_MARKER)) {
             val match = SSM_REF_PATTERN.matchEntire(text) ?: fail(property, "invalid parameter reference")
-            return ParamRef(name = "/" + match.groupValues[3], region = match.groupValues[1])
+            // 그룹 2(계정)는 ARN 전체에 포함되어 요청·응답 대조에 쓰인다. 계정을 따로 기록하지 않는다.
+            return ParamRef(arn = text, region = match.groupValues[1])
         }
         val match = SECRET_REF_PATTERN.matchEntire(text) ?: fail(property, "invalid secret reference")
         return SecretRef(arn = match.groupValues[1], region = match.groupValues[2], key = match.groupValues[3].ifEmpty { null })

@@ -49,6 +49,7 @@ ECS 배포는 그대로 두고, 같은 코드를 AWS Lambda에서 실행할 수 
 - 읽기: GetParameters, WithDecryption=true. 같은 리전의 같은 이름은 한 번만 조회하고, 한 번에 최대 10개씩 나눈다. 응답은 요청 순서가 아니므로 이름으로 대응시킨다.
 - 거절(시작 중단, 오류에는 속성 이름과 사유만): InvalidParameters에 있음, 응답에 없음, SecureString이 아님(String 등), 빈 값, `PLACEHOLDER`로 시작하거나 `REPLACE_ME`인 자리표시 값, 권한 거절·시간 초과 등 읽기 실패.
 - 제한 시간: Secrets Manager와 SSM 읽기가 전체 5초 예산을 공유한다. 호출 전후에 예산을 확인하고, 넘으면 시작을 멈춘다.
+- 계정 확인: 요청은 참조 ARN 전체(계정 포함)로 하고, 응답 파라미터 ARN이 요청 ARN과 정확히 같아야 한다. 없거나 다르면 속성 이름만 남기고 시작을 거절한다. 다른 계정의 같은 이름을 실행 계정 값으로 채우지 않는다.
 - 엔드포인트는 코드에 고정하지 않는다. IPv6·듀얼스택은 SDK 표준 설정(예: `AWS_USE_DUALSTACK_ENDPOINT`)을 따른다.
 - SDK `ssm`은 lambda 소스셋에만 들어간다(`lambdaImplementation`). ECS·bootJar에는 없다.
 - 실제 AWS 호출 시험은 하지 않았다(NOT_RUN). 가짜 구현 시험(`SsmReferenceTest`)만 있다.

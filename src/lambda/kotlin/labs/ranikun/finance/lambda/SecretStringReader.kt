@@ -17,16 +17,23 @@ fun interface SecretStringReader {
     fun read(secretArn: String, region: String, timeout: Duration): String?
 }
 
-/** SSM 파라미터 한 개의 응답. 값은 오류 문구와 로그에 나가지 않는다(RPL-636). */
-data class SsmParameterValue(val name: String, val type: String?, val value: String?)
+/**
+ * SSM 파라미터 한 개의 응답. [arn]은 응답이 돌려준 파라미터 ARN이다(없을 수 있다).
+ * 값과 ARN은 로그·오류 문구에 나가지 않도록 toString에서 가린다(RPL-636).
+ */
+data class SsmParameterValue(val arn: String?, val type: String?, val value: String?) {
+    override fun toString(): String = "SsmParameterValue(type=$type, hasArn=${arn != null}, value=<redacted>)"
+}
 
-/** GetParameters 한 번의 응답: 찾은 파라미터와 InvalidParameters 목록. */
-data class SsmBatchResult(val parameters: Map<String, SsmParameterValue>, val invalid: Set<String>)
+/** GetParameters 한 번의 응답: ARN으로 찾은 파라미터와 InvalidParameters 목록. */
+data class SsmBatchResult(val parameters: Map<String, SsmParameterValue>, val invalid: Set<String>) {
+    override fun toString(): String = "SsmBatchResult(found=${parameters.size}, invalid=${invalid.size})"
+}
 
-/** SSM Parameter Store 경계. 이름 목록은 호출자가 10개 이하로 나눠 넘긴다(RPL-636). */
+/** SSM Parameter Store 경계. 요청 항목은 파라미터 ARN이고, 호출자가 10개 이하로 나눠 넘긴다(RPL-636). */
 fun interface SecureParameterReader {
-    /** 이름들을 WithDecryption으로 한 번에 읽는다. [timeout]은 이 호출의 남은 시간이다. */
-    fun read(names: List<String>, region: String, timeout: Duration): SsmBatchResult
+    /** ARN들을 WithDecryption으로 한 번에 읽는다. 결과 맵의 키는 응답의 파라미터 ARN이다. [timeout]은 이 호출의 남은 시간이다. */
+    fun read(arns: List<String>, region: String, timeout: Duration): SsmBatchResult
 }
 
 /**
@@ -75,7 +82,7 @@ class AwsSecureParameterReader : SecureParameterReader {
 
     private val clients = ConcurrentHashMap<String, SsmClient>()
 
-    override fun read(names: List<String>, region: String, timeout: Duration): SsmBatchResult {
+    override fun read(arns: List<String>, region: String, timeout: Duration): SsmBatchResult {
         val client = clients.computeIfAbsent(region) { regionName ->
             SsmClient.builder()
                 .region(Region.of(regionName))
@@ -89,7 +96,7 @@ class AwsSecureParameterReader : SecureParameterReader {
         }
         val attempt = if (timeout < ATTEMPT_LIMIT) timeout else ATTEMPT_LIMIT
         val response = client.getParameters { request ->
-            request.names(names)
+            request.names(arns)
                 .withDecryption(true)
                 .overrideConfiguration(
                     AwsRequestOverrideConfiguration.builder()
@@ -98,10 +105,11 @@ class AwsSecureParameterReader : SecureParameterReader {
                         .build(),
                 )
         }
+        // 응답 ARN으로 키를 잡는다. 요청 순서나 이름에 기대지 않으므로 다른 계정의 값이 섞이지 않는다.
         return SsmBatchResult(
-            parameters = response.parameters().associate { p ->
-                p.name() to SsmParameterValue(p.name(), p.typeAsString(), p.value())
-            },
+            parameters = response.parameters()
+                .filter { it.arn() != null }
+                .associate { p -> p.arn() to SsmParameterValue(p.arn(), p.typeAsString(), p.value()) },
             invalid = response.invalidParameters().toSet(),
         )
     }
