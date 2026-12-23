@@ -45,7 +45,8 @@ ECS 배포는 그대로 두고, 같은 코드를 AWS Lambda에서 실행할 수 
 
 ## DB 연결 TLS와 프로필 (RPL-637 후속)
 - 프로필: `lambda`는 `dev`·`local`·`test`와 함께 활성화되면 시작을 거절한다(`ProtectedValueEnvironmentPostProcessor`, 비밀 읽기보다 먼저 확인).
-- 시작 때 확정하는 연결 값과 우회 차단 목록은 `ProtectedValueEnvironmentPostProcessor`가 소유한다. 아래 목록에 없는 경로(예: 실제로 만들어진 HikariDataSource 객체 검사)는 시작 때 확인하지 않는다(알려진 한계).
+- 최종 검사: 만들어진 HikariDataSource는 연결 전에 `LambdaDataSourceVerifier`가 한 번 더 본다. 실제 주소가 확정 주소와 정확히 같아야 하고, dataSourceClassName·JNDI가 비어야 하며, dataSourceProperties에 ssl*·socketFactory*·password·user·username·url이 없어야 한다. 어기면 시작을 멈춘다.
+- 시작 때 확정하는 연결 값과 우회 차단 목록은 `ProtectedValueEnvironmentPostProcessor`가 소유한다. 아래 목록과 최종 검사에 없는 경로는 막히지 않는다(알려진 한계). 새 Hikari·pgjdbc 옵션이 생기면 목록과 최종 검사를 함께 고친다.
 - `spring.datasource.url`은 시작 때 확정한다. `sslmode=verify-full`과 `sslrootcert=/var/task/rds-ca.pem`을 채우고, 값이 없으면 추가한다.
 - 거절 대상: 더 약한 `sslmode`(disable·allow·prefer·require·verify-ca), 다른 `sslrootcert` 경로, `ssl`·`sslfactory`·`sslfactoryarg`·`sslhostnameverifier` 파라미터, 같은 TLS 파라미터의 중복, `jdbc:postgresql://`이 아닌 URL, URL 없음.
 - CA 파일: Lambda zip 루트의 `rds-ca.pem`만이다. 원본은 `docker/rds-ap-northeast-2-bundle.pem`(SHA-256 `913fb5b814f17af79d4c1622584a8d0ceddf5b0d76fe353d0c7d1186cdd6b229`)이며 ECS 이미지·bootJar에는 넣지 않는다. 새로 내려받은 파일이 아니라 저장소에 있던 파일이다.
