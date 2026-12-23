@@ -22,7 +22,9 @@ finance:
 
 management:
   server:
+    # 같은 포트를 쓰면 관리 주소도 따로 둘 수 없다. 기본 설정의 127.0.0.1 주소를 비운다(없으면 기동 실패).
     port:
+    address:
   endpoints:
     web:
       exposure:
