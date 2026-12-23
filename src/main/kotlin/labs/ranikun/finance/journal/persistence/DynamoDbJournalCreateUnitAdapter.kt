@@ -74,7 +74,7 @@ class DynamoDbJournalCreateUnitAdapter(
 ) : JournalCreateUnitPort {
 
     override fun create(request: JournalCreateUnitRequest): JournalCreateUnitResult =
-        DynamoDbThrottleRetry().run { tryCreate(request) }
+        DynamoDbThrottleRetry("create", metrics).let { throttle -> throttle.observe { throttle.run { tryCreate(request) } } }
 
     private fun tryCreate(request: JournalCreateUnitRequest): JournalCreateUnitResult {
         val owner = request.owner

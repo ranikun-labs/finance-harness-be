@@ -17,14 +17,16 @@ internal object DynamoDbConflictRetry {
         metrics: DynamoDbJournalMetrics,
         attempt: () -> T?,
     ): T {
-        val throttle = DynamoDbThrottleRetry()
-        for (round in 1..MAX_ATTEMPTS) {
-            throttle.run(attempt)?.let { return it }
-            if (round < MAX_ATTEMPTS) metrics.conflictRetried(operationName)
-            pauseAfter(round)
+        val throttle = DynamoDbThrottleRetry(operationName, metrics)
+        return throttle.observe {
+            for (round in 1..MAX_ATTEMPTS) {
+                throttle.run(attempt)?.let { return@observe it }
+                if (round < MAX_ATTEMPTS) metrics.conflictRetried(operationName)
+                pauseAfter(round)
+            }
+            metrics.conflictExhausted(operationName)
+            throw TransientDataAccessResourceException("$subject DynamoDB $operationName kept conflicting with other writes.")
         }
-        metrics.conflictExhausted(operationName)
-        throw TransientDataAccessResourceException("$subject DynamoDB $operationName kept conflicting with other writes.")
     }
 
     /** 같은 저널에 몰린 요청이 같은 박자로 다시 부딪히지 않게 무작위 시간을 더한다. 마지막 시도 뒤에는 쉬지 않는다. */

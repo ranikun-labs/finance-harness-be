@@ -146,6 +146,8 @@ DynamoDB 모드에서만 등록한다. SDK 클라이언트의 인터셉터 하�
 | `ranikun_dynamodb_request_retries_total` | `operation` | SDK가 같은 호출을 다시 보낸 횟수. 결국 성공한 호출도 센다 |
 | `ranikun_dynamodb_conflict_retries_total` | `operation`(`edit`, `transition`, `append`) | 다른 쓰기에 져서 앱이 다시 판정한 횟수. 조건 실패와 `TransactionConflict`를 함께 센다 |
 | `ranikun_dynamodb_conflict_exhausted_total` | `operation`(`create`, `edit`, `transition`, `append`) | 다른 쓰기에 져서 요청이 일시 실패(500)로 끝난 건수. `create`는 다시 시도하지 않으므로 한 번 지고 승자도 없을 때, 나머지는 8회 모두 졌을 때다 |
+| `ranikun_dynamodb_throttle_retries_total` | `operation`(`create`, `edit`, `transition`, `append`, `journal_list`, `retrospective_list`) | 스로틀로 취소된 쓰기나 못 읽은 본문 때문에 앱이 다시 시도한 횟수. SDK가 스스로 다시 보낸 것은 세지 않는다 |
+| `ranikun_dynamodb_throttle_results_total` | 위와 같은 `operation`, `outcome`(`success`, `exhausted`) | 위 스로틀을 만난 요청의 결과. 다시 시도해 성공했으면 `success`, 끝까지 막혀 일시 실패(500)로 끝났으면 `exhausted`다. 요청마다 한 번 세고, 스로틀 뒤에 다른 이유로 실패하면 세지 않는다 |
 | `ranikun_dynamodb_batch_exhausted_total` | `operation`(`journal_list`, `retrospective_list`) | 재시도 뒤에도 `UnprocessedKeys`가 남아 목록 요청이 일시 실패(500)로 끝난 건수 |
 | `ranikun_journal_idempotency_orphans_total` | `operation`(`create`, `append`, `retrospective_list`) | 기록은 있는데 본문이 없는 건수. `create`는 저널 생성의 멱등 기록(응답 404), `append`는 회고의 멱등 기록(500), `retrospective_list`는 회고 목록 항목(500)이다 |
 
@@ -156,7 +158,7 @@ DynamoDB 모드에서만 등록한다. SDK 클라이언트의 인터셉터 하�
 - `operation`: `get_item`, `batch_get_item`, `query`, `put_item`, `transact_write_items`, 그 밖은 `other`.
 - readiness의 첫 확인도 `get_item`에 포함된다.
 - 생성은 충돌해도 앱이 다시 시도하지 않는다. 그래서 `conflict_retries`에는 `create`가 없다.
-- 소진과 본문 없음 지표는 0부터 내보낸다. 처음 나타난 값은 `increase()`가 증가로 보지 않기 때문이다.
+- 소진, 앱의 스로틀 재시도, 본문 없음 지표는 0부터 내보낸다. 처음 나타난 값은 `increase()`가 증가로 보지 않기 때문이다.
 - 경보를 만들 때 주의: 호출 지표의 `error`·`timeout`·`throttled`는 0부터 내보내지 않는다. 기동 뒤 첫 오류는 `increase()`에서 빠질 수 있다.
 
 아래 경보는 **제안**이다. 실제 경보는 만들지 않았고, 임계값은 측정값이 아니라 시작점이다. 실제 트래픽을 본 뒤 정한다.
