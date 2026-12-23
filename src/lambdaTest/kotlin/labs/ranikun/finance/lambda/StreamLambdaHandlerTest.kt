@@ -284,8 +284,22 @@ class StreamLambdaHandlerTest {
                 .migrate()
             System.setProperty("FINANCE_DB_URL", postgres.jdbcUrl)
             System.setProperty("FINANCE_DB_USERNAME", postgres.username)
-            System.setProperty("FINANCE_DB_PASSWORD", postgres.password)
-            System.setProperty("FINANCE_TRUSTED_CONTEXT_SERVICE_SECRET", FIXTURE_SECRET)
+            // 비밀은 평문 환경변수가 아니라 참조 계약(APP_PROTECTED_VALUE_REFS)으로 넣는다. 읽기는 가짜 구현이 맡는다(RPL-637).
+            System.setProperty(
+                ProtectedValueEnvironmentPostProcessor.REFS_VARIABLE,
+                """{"finance.auth.trusted-context.service-secret":"$ARN_TRUSTED",""" +
+                    """"spring.datasource.password":"$ARN_DB#password"}""",
+            )
+            ProtectedValueEnvironmentPostProcessor.readerOverride = SecretStringReader { arn, _ ->
+                when (arn) {
+                    ARN_TRUSTED -> FIXTURE_SECRET
+                    ARN_DB -> """{"password":"${postgres.password}"}"""
+                    else -> null
+                }
+            }
         }
+
+        private const val ARN_TRUSTED = "arn:aws:secretsmanager:ap-northeast-2:123456789012:secret:test/trusted"
+        private const val ARN_DB = "arn:aws:secretsmanager:ap-northeast-2:123456789012:secret:test/db"
     }
 }

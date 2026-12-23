@@ -83,6 +83,9 @@ dependencies {
 	// springboot4 container 3.0.6 는 Spring Boot 4.0.x 로 빌드됐고 이 저장소는 4.1.0 을 쓴다. 기동 시험(lambdaTest)으로 확인한다.
 	lambdaImplementation("com.amazonaws.serverless:aws-serverless-java-container-springboot4:3.0.6")
 	lambdaImplementation("com.amazonaws:aws-lambda-java-core:1.4.1")
+	// RPL-637: Lambda 시작 시 비밀값을 Secrets Manager에서 읽는다. main·bootJar·Docker 이미지에는 들어가지 않는다.
+	lambdaImplementation(platform("software.amazon.awssdk:bom:2.60.3"))
+	lambdaImplementation("software.amazon.awssdk:secretsmanager")
 }
 
 val lambdaTest: SourceSet by sourceSets.creating {
@@ -111,8 +114,10 @@ val lambdaZip by tasks.registering(Zip::class) {
 	group = "build"
 	description = "AWS Lambda 배포 zip (java21). 클래스는 zip 루트, 의존성 jar 는 lib/ 아래."
 	archiveBaseName.set("finance-harness-be-lambda")
-	from(sourceSets.main.get().output)
+	// lambda 출력이 먼저 와야 한다. META-INF/spring.factories 는 lambda 쪽 파일이 main 쪽을 포함해 대신 들어간다(EXCLUDE: 중복은 먼저 온 것만 남긴다).
+	duplicatesStrategy = DuplicatesStrategy.EXCLUDE
 	from(lambda.output)
+	from(sourceSets.main.get().output)
 	into("lib") {
 		from(configurations.named("lambdaRuntimeClasspath"))
 	}
