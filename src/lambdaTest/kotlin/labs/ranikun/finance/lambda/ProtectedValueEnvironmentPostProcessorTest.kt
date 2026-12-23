@@ -7,17 +7,22 @@ import org.junit.jupiter.api.Test
 import org.springframework.boot.SpringApplication
 import org.springframework.core.env.MapPropertySource
 import org.springframework.core.env.StandardEnvironment
+import java.time.Duration
 
 /**
- * 보호 값 로더 시험(RPL-637). 가짜 읽기 구현을 쓰므로 AWS와 Docker가 필요 없다.
- * 시험 목표: 성공 경로, 같은 비밀 한 번 조회, 필수 값 누락 거절, 오류 문구에 값·ARN·응답 본문이 없음.
+ * 보호 값 로더와 DB TLS 확정 시험(RPL-637). 가짜 읽기 구현을 쓰므로 AWS와 Docker가 필요 없다.
+ * 시험 목표: 성공 경로, 같은 비밀 한 번 조회, 필수 값 누락 거절, 중복 키 거절, 프로필 조합 거절,
+ * 전체 제한 시간 초과 거절, DB TLS 약화·우회 거절, 오류 문구에 값·ARN·URL·응답 본문이 없음.
  */
 class ProtectedValueEnvironmentPostProcessorTest {
 
     private val arnTrusted = "arn:aws:secretsmanager:ap-northeast-2:123456789012:secret:test/trusted"
     private val arnDb = "arn:aws:secretsmanager:ap-northeast-2:123456789012:secret:test/db"
+    private val arnThird = "arn:aws:secretsmanager:ap-northeast-2:123456789012:secret:test/third"
     private val trustedValue = "fixture-trusted-value-0123456789-abcdefghij"
     private val dbPassword = "fixture-db-password-zyxwvutsrq"
+    private val plainUrl = "jdbc:postgresql://db.example.internal:5432/finance"
+    private val verifiedUrl = "$plainUrl?sslmode=verify-full&sslrootcert=/var/task/rds-ca.pem"
 
     @Test
     fun readsEachSecretOnceAndPutsTheValuesAtTheHighestPrecedence() {
@@ -58,6 +63,21 @@ class ProtectedValueEnvironmentPostProcessorTest {
         assertThatThrownBy { run(FakeReader(mapOf(arnDb to """{"password":"$dbPassword"}""")), env) }
             .isInstanceOf(ProtectedValueException::class.java)
             .hasMessageContaining("finance.auth.trusted-context.service-secret")
+    }
+
+    @Test
+    fun duplicateKeysInRefsStopStartupAndTheSecondValueDoesNotSilentlyWin() {
+        // 실패 전: Jackson 기본 동작은 마지막 값만 남겨 시작이 조용히 성공했다.
+        val json = """{"finance.auth.trusted-context.service-secret":"$arnTrusted",""" +
+            """"finance.auth.trusted-context.service-secret":"$arnDb","spring.datasource.password":"$arnDb#password"}"""
+        val reader = FakeReader(mapOf(arnTrusted to trustedValue, arnDb to """{"password":"$dbPassword"}"""))
+        val env = lambdaEnvironment(json)
+        assertThatThrownBy { run(reader, env) }
+            .isInstanceOf(ProtectedValueException::class.java)
+            .hasMessageContaining("duplicate")
+            .hasMessageNotContaining(arnTrusted)
+            .hasMessageNotContaining(arnDb)
+        assertThat(reader.calls).describedAs("no read after duplicate detection").isEmpty()
     }
 
     @Test
@@ -122,10 +142,115 @@ class ProtectedValueEnvironmentPostProcessorTest {
     }
 
     @Test
+    fun lambdaCombinedWithDevLocalOrTestStopsStartupBeforeAnyRead() {
+        for (other in listOf("dev", "local", "test")) {
+            val reader = FakeReader(mapOf(arnTrusted to trustedValue, arnDb to """{"password":"$dbPassword"}"""))
+            val env = lambdaEnvironment(
+                refs(
+                    "finance.auth.trusted-context.service-secret" to "$arnTrusted",
+                    "spring.datasource.password" to "$arnDb#password",
+                ),
+            )
+            env.setActiveProfiles("lambda", other)
+            assertThatThrownBy { run(reader, env) }
+                .describedAs(other)
+                .isInstanceOf(ProtectedValueException::class.java)
+                .hasMessageContaining("lambda cannot be combined")
+            assertThat(reader.calls).describedAs("no read for $other").isEmpty()
+        }
+    }
+
+    @Test
+    fun wholeSecretReadStepSharesOneTimeBudget() {
+        // 실패 전: 호출마다 제한만 있고 전체 예산이 없어 세 번째 읽기 뒤에도 시작이 계속됐다.
+        var now = 0L
+        val reader = ClockedReader(step = 400_000_000L, advance = { now += it })
+        val env = lambdaEnvironment(
+            refs(
+                "finance.auth.trusted-context.service-secret" to "$arnTrusted",
+                "spring.datasource.password" to "$arnDb#password",
+                "app.third" to "$arnThird",
+            ),
+        )
+        val error = catchThrowable {
+            ProtectedValueEnvironmentPostProcessor(
+                readerFactory = { reader },
+                totalBudget = Duration.ofSeconds(1),
+                clock = { now },
+            ).postProcessEnvironment(env, SpringApplication())
+        }
+        assertThat(error).isInstanceOf(ProtectedValueException::class.java)
+        assertThat(error.message).contains("total time limit")
+        assertThat(reader.timeouts).hasSize(3)
+        assertThat(reader.timeouts[1]).isLessThan(reader.timeouts[0])
+        assertThat(reader.timeouts[0]).isLessThanOrEqualTo(Duration.ofSeconds(1))
+    }
+
+    @Test
+    fun totalBudgetDefaultIsFiveSeconds() {
+        assertThat(ProtectedValueEnvironmentPostProcessor.TOTAL_READ_BUDGET).isEqualTo(Duration.ofSeconds(5))
+    }
+
+    @Test
+    fun dbUrlWithoutSslParametersIsPinnedToVerifyFullAndTheBundledCa() {
+        val env = lambdaEnvironment(defaultRefs(), url = plainUrl)
+        run(defaultReader(), env)
+        assertThat(env.getProperty("spring.datasource.url")).isEqualTo(verifiedUrl)
+    }
+
+    @Test
+    fun dbUrlAlreadyPinnedIsAccepted() {
+        val env = lambdaEnvironment(defaultRefs(), url = verifiedUrl)
+        run(defaultReader(), env)
+        assertThat(env.getProperty("spring.datasource.url")).isEqualTo(verifiedUrl)
+    }
+
+    @Test
+    fun weakerSslModeIsRejected() {
+        for (mode in listOf("disable", "allow", "prefer", "require", "verify-ca")) {
+            val env = lambdaEnvironment(defaultRefs(), url = "$plainUrl?sslmode=$mode")
+            assertRejectsUrl(env, "sslmode")
+        }
+    }
+
+    @Test
+    fun otherCaPathIsRejected() {
+        val env = lambdaEnvironment(defaultRefs(), url = "$plainUrl?sslmode=verify-full&sslrootcert=/tmp/other.pem")
+        assertRejectsUrl(env, "sslrootcert")
+    }
+
+    @Test
+    fun sslBypassParametersAreRejected() {
+        for (param in listOf("ssl=false", "ssl=true", "sslfactory=org.postgresql.ssl.NonValidatingFactory", "sslhostnameverifier=x.Any")) {
+            val env = lambdaEnvironment(defaultRefs(), url = "$plainUrl?sslmode=verify-full&$param")
+            assertRejectsUrl(env, "SSL override")
+        }
+    }
+
+    @Test
+    fun duplicateSslParameterIsRejected() {
+        val env = lambdaEnvironment(defaultRefs(), url = "$plainUrl?sslmode=verify-full&sslmode=disable")
+        assertRejectsUrl(env, "duplicate SSL")
+    }
+
+    @Test
+    fun missingDbUrlStopsStartup() {
+        val env = lambdaEnvironment(defaultRefs(), url = null)
+        assertRejectsUrl(env, "missing or unresolved")
+    }
+
+    @Test
+    fun nonPostgresUrlIsRejected() {
+        val env = lambdaEnvironment(defaultRefs(), url = "jdbc:mysql://db.example.internal:3306/finance")
+        assertRejectsUrl(env, "jdbc:postgresql")
+    }
+
+    @Test
     fun doesNothingOutsideTheLambdaProfile() {
         val env = StandardEnvironment()
         run(FakeReader(emptyMap()), env)
         assertThat(env.getProperty("finance.auth.trusted-context.service-secret")).isNull()
+        assertThat(env.getProperty("spring.datasource.url")).isNull()
     }
 
     // ----- helpers ---------------------------------------------------------------------------
@@ -139,14 +264,31 @@ class ProtectedValueEnvironmentPostProcessorTest {
         }
     }
 
-    private fun lambdaEnvironment(refsJson: String?): StandardEnvironment {
+    private fun assertRejectsUrl(env: StandardEnvironment, reasonPart: String) {
+        val error = catchThrowable { run(defaultReader(), env) }
+        assertThat(error).describedAs(reasonPart).isInstanceOf(ProtectedValueException::class.java)
+        assertThat(error.message.orEmpty())
+            .describedAs(reasonPart)
+            .contains(reasonPart)
+            .doesNotContain("db.example.internal", "verify-full&sslrootcert=/tmp", dbPassword)
+    }
+
+    private fun defaultRefs(): String = refs(
+        "finance.auth.trusted-context.service-secret" to "$arnTrusted",
+        "spring.datasource.password" to "$arnDb#password",
+    )
+
+    private fun defaultReader() = FakeReader(
+        mapOf(arnTrusted to trustedValue, arnDb to """{"password":"$dbPassword"}"""),
+    )
+
+    private fun lambdaEnvironment(refsJson: String?, url: String? = plainUrl): StandardEnvironment {
         val env = StandardEnvironment()
         env.setActiveProfiles("lambda")
-        if (refsJson != null) {
-            env.propertySources.addFirst(
-                MapPropertySource("test-env", mapOf(ProtectedValueEnvironmentPostProcessor.REFS_VARIABLE to refsJson)),
-            )
-        }
+        val values = HashMap<String, Any>()
+        if (refsJson != null) values[ProtectedValueEnvironmentPostProcessor.REFS_VARIABLE] = refsJson
+        if (url != null) values["spring.datasource.url"] = url
+        env.propertySources.addFirst(MapPropertySource("test-env", values))
         return env
     }
 
@@ -159,10 +301,24 @@ class ProtectedValueEnvironmentPostProcessorTest {
     ) : SecretStringReader {
         val calls = mutableListOf<String>()
 
-        override fun read(secretArn: String, region: String): String? {
+        override fun read(secretArn: String, region: String, timeout: Duration): String? {
             calls += secretArn
             failing[secretArn]?.let { throw it }
             return values[secretArn]
+        }
+    }
+
+    /** 호출마다 가상 시계를 [step]만큼 흘려보낸다. 받은 제한 시간을 기록한다. */
+    private class ClockedReader(
+        private val step: Long,
+        private val advance: (Long) -> Unit,
+    ) : SecretStringReader {
+        val timeouts = mutableListOf<Duration>()
+
+        override fun read(secretArn: String, region: String, timeout: Duration): String? {
+            timeouts += timeout
+            advance(step)
+            return """{"password":"fixture"}"""
         }
     }
 

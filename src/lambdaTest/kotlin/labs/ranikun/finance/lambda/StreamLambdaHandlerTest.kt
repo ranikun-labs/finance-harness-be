@@ -281,7 +281,7 @@ class StreamLambdaHandlerTest {
                 """{"finance.auth.trusted-context.service-secret":"$ARN_TRUSTED",""" +
                     """"spring.datasource.password":"$ARN_DB#password"}""",
             )
-            ProtectedValueEnvironmentPostProcessor.readerOverride = SecretStringReader { arn, _ ->
+            ProtectedValueEnvironmentPostProcessor.readerOverride = SecretStringReader { arn, _, _ ->
                 when (arn) {
                     ARN_TRUSTED -> FIXTURE_SECRET
                     ARN_DB -> """{"password":"${postgres.password}"}"""

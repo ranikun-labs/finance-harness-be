@@ -118,6 +118,8 @@ val lambdaZip by tasks.registering(Zip::class) {
 	duplicatesStrategy = DuplicatesStrategy.EXCLUDE
 	from(lambda.output)
 	from(sourceSets.main.get().output)
+	// RDS CA 번들은 Lambda zip 루트의 rds-ca.pem 으로만 넣는다(프로세서가 /var/task/rds-ca.pem 을 고정 경로로 쓴다). bootJar·Docker 이미지에는 넣지 않는다.
+	from("docker/rds-ap-northeast-2-bundle.pem") { rename { "rds-ca.pem" } }
 	into("lib") {
 		from(configurations.named("lambdaRuntimeClasspath"))
 	}

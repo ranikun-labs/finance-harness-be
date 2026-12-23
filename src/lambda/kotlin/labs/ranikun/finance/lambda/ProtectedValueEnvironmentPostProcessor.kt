@@ -4,29 +4,40 @@ import org.springframework.boot.EnvironmentPostProcessor
 import org.springframework.boot.SpringApplication
 import org.springframework.core.env.ConfigurableEnvironment
 import org.springframework.core.env.MapPropertySource
+import tools.jackson.core.StreamReadFeature
 import tools.jackson.databind.JsonNode
 import tools.jackson.databind.json.JsonMapper
+import java.time.Duration
 
 /**
- * Lambda 시작 시 보호 값(비밀)을 Secrets Manager에서 읽어 Spring 속성으로 등록한다(RPL-637).
+ * Lambda 시작 시 보호 값(비밀)과 DB 연결 TLS 설정을 확정한다(RPL-637).
  *
- * 고정 계약: 환경변수 `APP_PROTECTED_VALUE_REFS` = JSON 객체 `{"<Spring 속성 이름>": "<ARN>" 또는 "<ARN>#<JSON 키>"}`.
- * - 읽은 값은 가장 높은 우선순위 속성원으로 들어간다.
- * - 같은 비밀(ARN)은 한 번만 조회한다.
- * - 오류(JSON 아님, 빈 값, 잘못된 ARN, 권한 거절, 시간 초과 등)는 시작을 멈춘다.
- *   오류 문구에는 속성 이름과 오류 종류(클래스 이름·짧은 사유)만 남기고, 값·ARN·응답 본문은 남기지 않는다.
- * - `lambda` 프로필에서만 동작한다. ECS 등 다른 실행에는 영향이 없다.
+ * 1) 프로필: `lambda`는 `dev`·`local`·`test`와 함께 활성화되면 시작을 거절한다.
+ * 2) DB 연결: `spring.datasource.url`은 `sslmode=verify-full`과 Lambda zip 루트의 RDS CA(`/var/task/rds-ca.pem`)를 쓴다.
+ *    주소에 없으면 채우고, 더 약한 `sslmode`·다른 CA 경로·SSL 우회 파라미터가 있으면 거절한다.
+ * 3) 비밀: 고정 계약 `APP_PROTECTED_VALUE_REFS` = JSON 객체 `{"<Spring 속성 이름>": "<ARN>" 또는 "<ARN>#<JSON 키>"}`.
+ *    - 같은 키가 두 번 나오면 거절한다(마지막 값이 조용히 이기지 않게 한다).
+ *    - 같은 비밀(ARN)은 한 번만 조회한다.
+ *    - 비밀 읽기 전체가 하나의 제한 시간(5초)을 공유한다. 남은 시간을 호출마다 넘기고, 예산을 넘으면 시작을 멈춘다.
+ * 4) 오류 문구에는 속성 이름과 짧은 사유만 남긴다. 값·ARN·URL·응답 본문은 남기지 않는다.
  *
- * 필수 비밀: 아래 목록은 `APP_PROTECTED_VALUE_REFS`에 있어야 한다. 없으면 시작하지 않는다.
+ * `lambda` 프로필에서만 동작한다. ECS 등 다른 실행에는 영향이 없다.
  */
 class ProtectedValueEnvironmentPostProcessor(
     private val readerFactory: () -> SecretStringReader = { readerOverride ?: AwsSecretStringReader() },
+    private val totalBudget: Duration = TOTAL_READ_BUDGET,
+    private val clock: () -> Long = System::nanoTime,
 ) : EnvironmentPostProcessor {
 
-    private val mapper = JsonMapper.builder().build()
+    private val mapper = JsonMapper.builder()
+        .enable(StreamReadFeature.STRICT_DUPLICATE_DETECTION)
+        .build()
 
     override fun postProcessEnvironment(environment: ConfigurableEnvironment, application: SpringApplication) {
         if (LAMBDA_PROFILE !in environment.activeProfiles) return
+        rejectForbiddenProfiles(environment)
+
+        val dbUrl = normalizedDbUrl(environment)
 
         val rawRefs = environment.getProperty(REFS_VARIABLE)
             ?: fail(REFS_VARIABLE, "missing")
@@ -39,19 +50,61 @@ class ProtectedValueEnvironmentPostProcessor(
         val reader by lazy { readerFactory() }
         val secretStrings = HashMap<String, String>()
         val resolved = LinkedHashMap<String, String>()
+        val deadline = clock() + totalBudget.toNanos()
         for ((property, ref) in refs) {
             val secretString = secretStrings.getOrPut(ref.arn) {
-                try {
-                    reader.read(ref.arn, ref.region)
+                val remaining = deadline - clock()
+                if (remaining <= 0) fail("secret reads", "total time limit exceeded")
+                val value = try {
+                    reader.read(ref.arn, ref.region, Duration.ofNanos(remaining))
                 } catch (e: Exception) {
                     fail(property, "read failed: ${e::class.java.simpleName}")
-                } ?: fail(property, "secret has no string value")
+                }
+                if (clock() > deadline) fail("secret reads", "total time limit exceeded")
+                value ?: fail(property, "secret has no string value")
             }
             resolved[property] = valueOf(property, secretString, ref.key)
         }
         if (resolved.values.any { it.isBlank() }) fail("protected values", "blank value")
 
+        resolved[DB_URL_PROPERTY] = dbUrl
         environment.propertySources.addFirst(MapPropertySource(SOURCE_NAME, resolved.toMap()))
+    }
+
+    private fun rejectForbiddenProfiles(environment: ConfigurableEnvironment) {
+        val combined = environment.activeProfiles.filter { it in FORBIDDEN_PROFILES }
+        if (combined.isNotEmpty()) fail("active profiles", "lambda cannot be combined with dev, local or test")
+    }
+
+    /**
+     * DB URL의 TLS 설정을 확정한다. 약한 값은 고치지 않고 거절한다. 값이 없는 항목만 채운다.
+     * 우회 가능 파라미터(ssl, sslfactory, sslfactoryarg, sslhostnameverifier)와 같은 항목의 중복은 모두 거절한다.
+     */
+    private fun normalizedDbUrl(environment: ConfigurableEnvironment): String {
+        val raw = try {
+            environment.getProperty(DB_URL_PROPERTY)
+        } catch (_: IllegalArgumentException) {
+            null
+        } ?: fail(DB_URL_PROPERTY, "missing or unresolved")
+        if (!raw.startsWith(JDBC_PREFIX)) fail(DB_URL_PROPERTY, "must be a jdbc:postgresql URL")
+
+        val base = raw.substringBefore('?')
+        val params = raw.substringAfter('?', "").split('&').filter { it.isNotEmpty() }
+        val names = params.map { it.substringBefore('=').lowercase() }
+
+        if (names.any { it in SSL_BYPASS_PARAMS }) fail(DB_URL_PROPERTY, "SSL override parameter is not allowed")
+        if (SSL_PARAMS.any { name -> names.count { it == name } > 1 }) {
+            fail(DB_URL_PROPERTY, "duplicate SSL parameter")
+        }
+        val sslmode = params.firstOrNull { it.substringBefore('=').lowercase() == "sslmode" }?.substringAfter('=', "")
+        if (sslmode != null && sslmode != SSL_MODE) fail(DB_URL_PROPERTY, "sslmode must be $SSL_MODE")
+        val rootCert = params.firstOrNull { it.substringBefore('=').lowercase() == "sslrootcert" }?.substringAfter('=', "")
+        if (rootCert != null && rootCert != LAMBDA_RDS_CA_PATH) {
+            fail(DB_URL_PROPERTY, "sslrootcert must be the bundled RDS CA")
+        }
+
+        val kept = params.filter { it.substringBefore('=').lowercase() !in SSL_PARAMS }
+        return (kept + "sslmode=$SSL_MODE" + "sslrootcert=$LAMBDA_RDS_CA_PATH").joinToString(prefix = "$base?", separator = "&")
     }
 
     private data class Ref(val arn: String, val region: String, val key: String?)
@@ -59,7 +112,11 @@ class ProtectedValueEnvironmentPostProcessor(
     private fun parseRefs(raw: String): Map<String, Ref> {
         val root = try {
             mapper.readTree(raw)
-        } catch (_: Exception) {
+        } catch (e: Exception) {
+            // 중복 키는 Jackson 메시지로 구분한다. 메시지 원문은 옮기지 않는다.
+            if (e.message?.contains("Duplicate", ignoreCase = true) == true) {
+                fail(REFS_VARIABLE, "duplicate key")
+            }
             fail(REFS_VARIABLE, "not valid JSON")
         }
         if (!root.isObject || root.size() == 0) fail(REFS_VARIABLE, "must be a non-empty JSON object")
@@ -93,12 +150,25 @@ class ProtectedValueEnvironmentPostProcessor(
         return field.asString()
     }
 
-    /** 오류 문구에는 속성 이름과 짧은 사유만 담는다. 값·ARN·응답 본문은 담지 않는다. */
+    /** 오류 문구에는 속성 이름과 짧은 사유만 담는다. 값·ARN·URL·응답 본문은 담지 않는다. */
     private fun fail(subject: String, reason: String): Nothing =
         throw ProtectedValueException("protected value load stopped at [$subject]: $reason")
 
     companion object {
         const val LAMBDA_PROFILE = "lambda"
+        val FORBIDDEN_PROFILES = setOf("dev", "local", "test")
+
+        const val DB_URL_PROPERTY = "spring.datasource.url"
+        const val JDBC_PREFIX = "jdbc:postgresql://"
+        const val SSL_MODE = "verify-full"
+
+        /** Lambda zip 루트에 들어가는 RDS CA 번들(docker/rds-ap-northeast-2-bundle.pem, SHA-256 913fb5b8…b229). */
+        const val LAMBDA_RDS_CA_PATH = "/var/task/rds-ca.pem"
+        private val SSL_PARAMS = setOf("sslmode", "sslrootcert")
+        private val SSL_BYPASS_PARAMS = setOf("ssl", "sslfactory", "sslfactoryarg", "sslhostnameverifier")
+
+        /** 비밀 읽기 전체 예산. 호출 수와 무관하게 이 시간을 넘지 않는다. */
+        val TOTAL_READ_BUDGET: Duration = Duration.ofSeconds(5)
 
         /** 시험 전용 주입점. 운영 산출물에서는 null 이어야 하며, 시험이 가짜 읽기 구현을 넣을 때만 값을 둔다. */
         @Volatile
