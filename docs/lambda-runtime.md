@@ -46,6 +46,7 @@ ECS 배포는 그대로 두고, 같은 코드를 AWS Lambda에서 실행할 수 
 - 안전한 구성: API Gateway(REST API)만 Lambda를 호출하고, 호출자의 `X-Finance-*` 헤더를 API Gateway가 덮어쓰거나 제거한 뒤 자신이 만든 값만 넘긴다. Lambda 호출 권한(리소스 기반 정책)은 그 API Gateway에만 준다.
 - 위험한 구성: Lambda 함수 URL을 공개하거나, API Gateway가 클라이언트 헤더를 그대로 넘기는 구성. 이 경우 헤더를 위조할 수 있다.
 - 코드로 우회를 만들지 않았다. 진입 구성 검증은 인프라 단계(Owner 승인 범위)에서 한다.
+- 이벤트에 `multiValueHeaders`가 있어야 한다. 라이브러리는 이 값만 읽으므로 없으면 봉투 헤더를 읽지 못해 필터가 403(`untrusted_finance_context`)으로 거절한다(닫힌 상태).
 
 ## 실제 Lambda 실행까지 남은 조건
 1. CI(`dev-release-pr-ci.yml`)에서 `lambdaTest`가 통과해야 한다. 로컬에는 Docker가 없어 이 시험은 NOT_RUN이다.

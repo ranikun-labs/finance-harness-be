@@ -107,21 +107,66 @@ class StreamLambdaHandlerTest {
     }
 
     @Test
-    fun missingOrWrongTrustedEnvelopeIsRejectedWithTheSameCode() {
-        val noEnvelope = invoke(event("POST", "/finance/journals", body = journalBody("no envelope")))
-        assertThat(noEnvelope.status()).isEqualTo(403)
-        assertThat(noEnvelope.body()).contains("untrusted_finance_context")
-
-        val wrongSecret = invoke(
+    fun sameEventShapeAcceptsTheConfiguredSecretAndRejectsAWrongOne() {
+        // 같은 이벤트 형태(headers + multiValueHeaders)에서 비밀값만 다를 때 결과가 갈리는지 확인한다.
+        // 이전 시험은 헤더가 읽히지 않아 403이었으므로, 이 짝이 있어야 거절의 이유가 비밀값인지 증명된다.
+        val subject = encodedSubject("lambda-user-a")
+        val accepted = invoke(
             event(
                 "POST", "/finance/journals",
-                headers = trustedHeaders(encodedSubject("lambda-user-a")) +
-                    mapOf("X-Finance-Service-Secret" to "wrong-public-dummy-value-that-is-not-the-configured-one"),
-                body = journalBody("wrong secret"),
+                headers = trustedHeaders(subject) + mapOf("Idempotency-Key" to "lambda-pair-" + UUID.randomUUID()),
+                body = journalBody("pair accepted"),
             ),
         )
-        assertThat(wrongSecret.status()).isEqualTo(403)
-        assertThat(wrongSecret.body()).contains("untrusted_finance_context")
+        assertThat(accepted.status()).describedAs("accepted, error code=" + accepted.errorCode()).isEqualTo(201)
+
+        val rejected = invoke(
+            event(
+                "POST", "/finance/journals",
+                headers = trustedHeaders(subject) +
+                    mapOf("X-Finance-Service-Secret" to "wrong-public-dummy-value-that-is-not-the-configured-one") +
+                    mapOf("Idempotency-Key" to "lambda-pair-" + UUID.randomUUID()),
+                body = journalBody("pair rejected"),
+            ),
+        )
+        assertThat(rejected.status()).isEqualTo(403)
+        assertThat(rejected.errorCode()).isEqualTo("untrusted_finance_context")
+    }
+
+    @Test
+    fun untrustedEnvelopeShapesAreRejectedFailClosed() {
+        val subject = encodedSubject("lambda-user-a")
+        val cases = linkedMapOf<String, Map<String, Any?>>(
+            "봉투 없음" to event("POST", "/finance/journals", body = journalBody("no envelope")),
+            // 헤더는 있으나 multiValueHeaders가 없으면 필터가 값을 읽지 못하므로 닫힌 상태(403)여야 한다.
+            "multiValueHeaders 없음" to event(
+                "POST", "/finance/journals",
+                headers = trustedHeaders(subject), body = journalBody("no multi"), omitMultiValue = true,
+            ),
+            // 같은 헤더가 두 번 오면 거절한다(getHeaders 개수 1 요구).
+            "봉투 헤더 중복" to event(
+                "POST", "/finance/journals",
+                headers = trustedHeaders(subject),
+                body = journalBody("duplicate"),
+                multiValue = trustedHeaders(subject).mapValues { listOf(it.value) } +
+                    mapOf("X-Finance-Subject" to listOf(subject, subject)),
+            ),
+            "금지 헤더 X-User-Id" to event(
+                "POST", "/finance/journals",
+                headers = trustedHeaders(subject) + mapOf("X-User-Id" to "other-user"),
+                body = journalBody("forbidden header"),
+            ),
+            "알 수 없는 X-Finance 헤더" to event(
+                "POST", "/finance/journals",
+                headers = trustedHeaders(subject) + mapOf("X-Finance-Extra" to "unexpected"),
+                body = journalBody("unknown finance header"),
+            ),
+        )
+        for ((name, ev) in cases) {
+            val response = invoke(ev)
+            assertThat(response.status()).describedAs(name).isEqualTo(403)
+            assertThat(response.errorCode()).describedAs(name).isEqualTo("untrusted_finance_context")
+        }
     }
 
     // ----- helpers -------------------------------------------------------------------------
@@ -145,23 +190,36 @@ class StreamLambdaHandlerTest {
         return Response(json.readTree(out.toString(StandardCharsets.UTF_8)))
     }
 
+    /**
+     * API Gateway REST(payload 1.0) 이벤트 모양을 만든다. 실제 API Gateway 는 headers 와 multiValueHeaders 를 함께 보내므로
+     * 기본값은 두 값을 같이 넣는다. 라이브러리는 multiValueHeaders 만 읽으므로(RPL-637 확인) 이 짝이 빠지면 필터가 헤더를 못 읽는다.
+     * multiValue 는 중복 값 같은 시험용 다중 값을, omitMultiValue 는 multiValueHeaders 가 없는 이벤트를 만든다.
+     */
     private fun event(
         method: String,
         path: String,
         headers: Map<String, String> = emptyMap(),
         query: Map<String, String>? = null,
         body: String? = null,
-    ): Map<String, Any?> = linkedMapOf(
-        "resource" to "/{proxy+}",
-        "path" to path.substringBefore('?'),
-        "httpMethod" to method,
-        "headers" to headers,
-        "queryStringParameters" to query,
-        "multiValueQueryStringParameters" to query?.mapValues { listOf(it.value) },
-        "requestContext" to mapOf("identity" to mapOf("sourceIp" to "203.0.113.10")),
-        "body" to body,
-        "isBase64Encoded" to false,
-    )
+        multiValue: Map<String, List<String>>? = null,
+        omitMultiValue: Boolean = false,
+    ): Map<String, Any?> {
+        val event = linkedMapOf<String, Any?>(
+            "resource" to "/{proxy+}",
+            "path" to path.substringBefore('?'),
+            "httpMethod" to method,
+            "headers" to headers,
+            "queryStringParameters" to query,
+            "multiValueQueryStringParameters" to query?.mapValues { listOf(it.value) },
+            "requestContext" to mapOf("identity" to mapOf("sourceIp" to "203.0.113.10")),
+            "body" to body,
+            "isBase64Encoded" to false,
+        )
+        if (!omitMultiValue) {
+            event["multiValueHeaders"] = multiValue ?: headers.mapValues { listOf(it.value) }
+        }
+        return event
+    }
 
     private fun trustedHeaders(subject: String): Map<String, String> = mapOf(
         "Content-Type" to "application/json",
