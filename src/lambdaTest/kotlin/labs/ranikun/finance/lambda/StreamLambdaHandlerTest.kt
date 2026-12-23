@@ -27,14 +27,33 @@ class StreamLambdaHandlerTest {
     private val json: JsonMapper = JsonMapper.builder().build()
 
     @Test
-    fun healthIsServedAndPrometheusIsNotExposedThroughTheLambdaProxy() {
-        val health = invoke(event("GET", "/actuator/health"))
-        assertThat(health.status()).isIn(200, 503)
-        assertThat(health.body()).contains("\"status\"").doesNotContain("\"components\"").doesNotContain("\"details\"")
-
-        assertThat(invoke(event("GET", "/actuator/prometheus")).status()).isEqualTo(404)
-        assertThat(invoke(event("GET", "/actuator/info")).status()).isEqualTo(404)
+    fun managementHttpIsOffSoNoStatusOrMetricsAreServedThroughTheLambdaProxy() {
+        // lambda 프로필은 관리 포트를 -1(DISABLED)로 둔다. 관리 경로는 상태·지표 없이 404여야 한다(LambdaManagementConfigTest 와 짝).
+        for (path in listOf("/actuator/health", "/actuator/health/liveness", "/actuator/prometheus", "/actuator/info")) {
+            val response = invoke(event("GET", path))
+            assertThat(response.status()).describedAs(path).isEqualTo(404)
+            assertThat(response.body()).describedAs(path)
+                .doesNotContain("\"status\"").doesNotContain("jvm_").doesNotContain("\"components\"")
+        }
         assertThat(invoke(event("GET", "/no-such-route")).status()).isEqualTo(404)
+    }
+
+    @Test
+    fun startupAndDatabaseAreProvedByAnAuthenticatedBusinessRequest() {
+        // 관리 상태 경로가 꺼져 있으므로, 기동과 DB 연결은 실제 업무 요청(쓰기 뒤 읽기 + 목록)으로 증명한다.
+        // 이 시험의 createAndReadJournalKeepsTheRestContract 가 같은 증명을 한다(DB 기록 생성 → 상세 → 목록).
+        val subject = encodedSubject("lambda-startup-probe")
+        val created = invoke(
+            event(
+                "POST", "/finance/journals",
+                headers = trustedHeaders(subject) + mapOf("Idempotency-Key" to "lambda-probe-" + UUID.randomUUID()),
+                body = journalBody("startup probe"),
+            ),
+        )
+        assertThat(created.status()).isEqualTo(201)
+        val listed = invoke(event("GET", "/finance/journals", headers = trustedHeaders(subject)))
+        assertThat(listed.status()).isEqualTo(200)
+        assertThat(json.readTree(listed.body()).get("items").size()).isGreaterThanOrEqualTo(1)
     }
 
     @Test

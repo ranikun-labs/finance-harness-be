@@ -4,7 +4,7 @@
 #   2) DB 연결 풀을 실행 환경당 2개로 줄인다. Lambda 한 환경은 요청을 한 번에 하나만 처리하므로 2면 충분하다.
 #      실행 환경 수 × 2 가 DB 최대 연결 수가 되므로 함수 예약 동시성으로 상한을 건다.
 #   3) 신뢰 봉투 수신(X-Finance-*)을 켠다. 비밀값은 환경변수로만 받는다.
-#   4) 관리 포트를 따로 열지 않고 health 만 노출한다. prometheus 는 API Gateway 로 노출하지 않는다.
+#   4) 관리 기능(actuator HTTP)을 끈다. 상태·지표 경로는 Lambda에서 응답하지 않는다.
 spring:
   flyway:
     enabled: false
@@ -20,11 +20,12 @@ finance:
       # 값이 없거나 짧으면 기동이 실패한다(FinanceTrustedContextConfiguration). 값은 저장소에 쓰지 않는다.
       service-secret: ${FINANCE_TRUSTED_CONTEXT_SERVICE_SECRET:}
 
+# 관리 기능 전체를 끈다(-1 = DISABLED). Lambda에는 ECS식 상태 검사가 없고, 인증 없이 열리는 관리 경로를 두지 않는다.
+# 포트를 -1로 두면 Boot가 주소 설정 검사를 하지 않으므로 기본 설정의 관리 주소(127.0.0.1)는 그대로 둔다.
+# ECS 설정(application.yml)과 dev/prod 프로필은 바꾸지 않는다.
 management:
   server:
-    # 같은 포트를 쓰면 관리 주소도 따로 둘 수 없다. 기본 설정의 127.0.0.1 주소를 비운다(없으면 기동 실패).
-    port:
-    address:
+    port: -1
   endpoints:
     web:
       exposure:
