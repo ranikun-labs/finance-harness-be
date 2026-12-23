@@ -28,14 +28,15 @@ class StreamLambdaHandlerTest {
 
     @Test
     fun managementHttpIsOffSoNoStatusOrMetricsAreServedThroughTheLambdaProxy() {
-        // lambda 프로필은 관리 포트를 -1(DISABLED)로 둔다. 관리 경로는 상태·지표 없이 404여야 한다(LambdaManagementConfigTest 와 짝).
-        for (path in listOf("/actuator/health", "/actuator/health/liveness", "/actuator/prometheus", "/actuator/info")) {
+        // lambda 프로필은 관리 포트를 -1(DISABLED)로 둔다(LambdaManagementConfigTest 와 짝).
+        // 관리 경로는 공개 경로가 아니므로 신원 봉투 검사에서 먼저 거절된다(RPL-645, deny-by-default). 상태·지표는 어디서도 나오지 않는다.
+        for (path in listOf("/actuator/health", "/actuator/health/liveness", "/actuator/prometheus", "/actuator/info", "/no-such-route")) {
             val response = invoke(event("GET", path))
-            assertThat(response.status()).describedAs(path).isEqualTo(404)
+            assertThat(response.status()).describedAs(path).isEqualTo(403)
+            assertThat(response.errorCode()).describedAs(path).isEqualTo("untrusted_finance_context")
             assertThat(response.body()).describedAs(path)
                 .doesNotContain("\"status\"").doesNotContain("jvm_").doesNotContain("\"components\"")
         }
-        assertThat(invoke(event("GET", "/no-such-route")).status()).isEqualTo(404)
     }
 
     @Test
@@ -150,6 +151,14 @@ class StreamLambdaHandlerTest {
                 body = journalBody("duplicate"),
                 multiValue = trustedHeaders(subject).mapValues { listOf(it.value) } +
                     mapOf("X-Finance-Subject" to listOf(subject, subject)),
+            ),
+            // 대소문자만 다른 같은 봉투 헤더 두 개(라이브러리가 합치기 전에 원본에서 거절, RPL-645).
+            "봉투 헤더 대소문자 중복" to event(
+                "POST", "/finance/journals",
+                headers = trustedHeaders(subject),
+                body = journalBody("case variant"),
+                multiValue = trustedHeaders(subject).mapValues { listOf(it.value) } +
+                    mapOf("x-finance-subject" to listOf(subject)),
             ),
             "금지 헤더 X-User-Id" to event(
                 "POST", "/finance/journals",

@@ -19,7 +19,7 @@ ECS 배포는 그대로 두고, 같은 코드를 AWS Lambda에서 실행할 수 
 | Hikari 최대 연결 | 2 (`maximum-pool-size`) | Lambda 실행 환경 하나는 요청을 한 번에 하나만 처리한다. 2면 충분하다. 총 연결 수는 실행 환경 수 × 2이므로 함수 예약 동시성으로 상한을 건다 |
 | Hikari 최소 유휴 | 0 (`minimum-idle`) | 쓰지 않는 실행 환경이 연결을 잡고 있지 않게 한다 |
 | 관리 기능 | 끔 (`management.server.port: -1`, DISABLED) | Lambda에는 ECS식 상태 검사가 없다. 인증 없이 열리는 관리 경로를 만들지 않는다. 포트 -1이면 Boot가 관리 주소 검사도 하지 않는다 |
-| 상태·지표 경로 | `/actuator/health`, `/info`, `/prometheus` 모두 404 | 상태나 지표를 API Gateway로 내보내지 않는다. 기동과 DB 연결은 업무 요청(쓰기 후 읽기)으로 확인한다 |
+| 상태·지표 경로 | `/actuator/health`, `/info`, `/prometheus`, 없는 경로 모두 403(`untrusted_finance_context`, 공개 경로가 아니므로 신원 검사에서 거절) | 상태나 지표를 API Gateway로 내보내지 않는다. 기동과 DB 연결은 업무 요청(쓰기 후 읽기)으로 확인한다 |
 | 관리 주소 | 기본 설정(127.0.0.1)을 그대로 둠 | 포트가 -1이면 주소 검사가 실행되지 않는다. ECS 설정은 바꾸지 않는다 |
 | 신뢰 봉투 | `finance.auth.mode=trusted-context` | ECS(dev 프로필)와 같은 `X-Finance-*` 검증 |
 
