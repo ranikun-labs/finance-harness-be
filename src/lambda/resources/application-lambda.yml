@@ -1,24 +1,26 @@
 # Lambda 실행 프로필 (RPL-637). 이 파일은 lambda 산출물(zip)에만 들어간다. main·bootJar·Docker 이미지에는 없다.
-# 저장소 기본값(PostgreSQL, jpa)은 그대로 둔다. 바꾼 것은 아래 네 가지뿐이다.
+# 저장소 기본값(PostgreSQL, jpa)은 그대로 둔다. 바꾼 것은 아래 항목뿐이다.
 #   1) 시작할 때 Flyway 마이그레이션을 실행하지 않는다. 스키마는 ECS 배포 파이프라인이 관리한다.
-#   2) DB 연결 풀을 실행 환경당 2개로 줄인다. Lambda 한 환경은 요청을 한 번에 하나만 처리하므로 2면 충분하다.
-#      실행 환경 수 × 2 가 DB 최대 연결 수가 되므로 함수 예약 동시성으로 상한을 건다.
-#   3) 신뢰 봉투 수신(X-Finance-*)을 켠다. 비밀값은 환경변수로만 받는다.
+#   2) DB 연결 풀을 실행 환경당 작게 둔다(기본 2, FINANCE_DB_POOL_MAX_SIZE로 조정). 최소 유휴 0, 유휴 종료 60초.
+#      실행 환경 수 × 풀 크기가 DB 최대 연결 수가 되므로 함수 예약 동시성으로 상한을 건다.
+#   3) 신뢰 봉투 수신(X-Finance-*)을 켠다. 비밀값(서비스 비밀, DB 비밀번호)은 환경변수 평문이 아니라
+#      APP_PROTECTED_VALUE_REFS 로 Secrets Manager 에서 읽는다(ProtectedValueEnvironmentPostProcessor).
 #   4) 관리 기능(actuator HTTP)을 끈다. 상태·지표 경로는 Lambda에서 응답하지 않는다.
 spring:
   flyway:
     enabled: false
   datasource:
     hikari:
-      maximum-pool-size: 2
+      maximum-pool-size: ${FINANCE_DB_POOL_MAX_SIZE:2}
       minimum-idle: 0
+      idle-timeout: 60000
+      max-lifetime: 600000
+      connection-timeout: 5000
 
 finance:
   auth:
     mode: trusted-context
-    trusted-context:
-      # 값이 없거나 짧으면 기동이 실패한다(FinanceTrustedContextConfiguration). 값은 저장소에 쓰지 않는다.
-      service-secret: ${FINANCE_TRUSTED_CONTEXT_SERVICE_SECRET:}
+    # trusted-context.service-secret 은 여기 두지 않는다. 시작 시 APP_PROTECTED_VALUE_REFS 에서 채운다.
 
 # 관리 기능 전체를 끈다(-1 = DISABLED). Lambda에는 ECS식 상태 검사가 없고, 인증 없이 열리는 관리 경로를 두지 않는다.
 # 포트를 -1로 두면 Boot가 주소 설정 검사를 하지 않으므로 기본 설정의 관리 주소(127.0.0.1)는 그대로 둔다.

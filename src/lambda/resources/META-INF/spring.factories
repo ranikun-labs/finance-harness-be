@@ -1,0 +1,5 @@
+# Lambda 산출물 전용(RPL-637). main 쪽 spring.factories 와 같은 항목을 포함한다. zip 에서는 이 파일이 main 쪽을 대신한다.
+org.springframework.boot.autoconfigure.AutoConfigurationImportFilter=\
+labs.ranikun.finance.common.persistence.PostgresAutoConfigurationFilter
+org.springframework.boot.EnvironmentPostProcessor=\
+labs.ranikun.finance.lambda.ProtectedValueEnvironmentPostProcessor
