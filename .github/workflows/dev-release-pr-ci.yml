@@ -34,13 +34,14 @@ jobs:
       # 추가 단계만 둔다. 기존 test 단계와 dev-release.yml 배포 경로는 바꾸지 않는다.
       - name: Run Lambda handler tests
         run: ./gradlew lambdaTestTask --no-daemon --stacktrace --console=plain
-      # 진단 전용: Lambda 시험이 실패했을 때만 테스트 XML에서 원인 줄을 출력한다. 검사 자체는 바꾸지 않는다.
-      - name: Print Lambda test failure causes
+      # 진단 전용: Lambda 시험이 실패했을 때만 원인 예외의 클래스 이름을 출력한다. 검사 자체는 바꾸지 않는다.
+      # 예외 메시지는 JDBC 주소 등이 섞일 수 있어 출력하지 않는다(클래스 이름만).
+      - name: Print Lambda test failure exception class names
         if: failure()
         run: |
           for f in build/test-results/lambdaTestTask/*.xml; do
             [ -f "$f" ] || continue
-            grep -h -E "Caused by|Exception|Could not|Error" "$f" | cut -c1-400 | head -120
+            grep -h -E "Caused by|failure message" "$f" | grep -oE "[A-Za-z_][A-Za-z0-9_.$]*(Exception|Error)" | sort | uniq -c | head -40
           done
       - name: Build Lambda zip and check unpacked size limit
         run: |
