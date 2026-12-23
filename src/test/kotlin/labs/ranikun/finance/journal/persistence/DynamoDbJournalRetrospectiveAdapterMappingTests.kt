@@ -131,6 +131,7 @@ class DynamoDbJournalRetrospectiveAdapterMappingTests {
 
         assertThat(append()).isInstanceOf(JournalRetrospectiveAppendResult.Appended::class.java)
         assertThat(sentTransactions().map { it.clientRequestToken() }.toSet()).hasSize(2)
+        assertThat(registry.throttleCounts("append")).containsExactly(1.0, 1.0, 0.0)
     }
 
     /** 스로틀을 기다리는 사이 저널이 바뀌었으면 옛 리비전으로 다시 쓰지 않는다. */
@@ -194,6 +195,7 @@ class DynamoDbJournalRetrospectiveAdapterMappingTests {
         }
 
         assertThat(adapter.list(owner, journalId, 10)).containsExactly(newer, older)
+        assertThat(registry.throttleCounts("retrospective_list")).containsExactly(1.0, 1.0, 0.0)
     }
 
     @Test
@@ -207,6 +209,7 @@ class DynamoDbJournalRetrospectiveAdapterMappingTests {
         assertThat(unread.count()).isZero()
         assertThatThrownBy { adapter.list(owner, journalId, 10) }.isInstanceOf(TransientDataAccessResourceException::class.java)
         assertThat(unread.count()).isEqualTo(1.0)
+        assertThat(registry.throttleCounts("retrospective_list")).containsExactly(DynamoDbConflictRetry.MAX_ATTEMPTS - 1.0, 0.0, 1.0)
 
         Mockito.doReturn(BatchGetItemResponse.builder().build()).`when`(client).batchGetItem(any(BatchGetItemRequest::class.java))
         assertThat(orphans("retrospective_list")).isZero()

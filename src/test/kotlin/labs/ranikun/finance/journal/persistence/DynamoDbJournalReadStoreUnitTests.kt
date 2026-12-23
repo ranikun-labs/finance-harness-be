@@ -74,6 +74,7 @@ class DynamoDbJournalReadStoreUnitTests {
         assertThatThrownBy { store.findList(owner, cursor = null, limitPlusOne = 1, type = null) }
             .isInstanceOf(TransientDataAccessResourceException::class.java)
         assertThat(unreadLists()).isEqualTo(1.0)
+        assertThat(registry.throttleCounts("journal_list")).containsExactly(2.0, 0.0, 1.0)
         // 최초 1회 + 재시도 2회 = 3회
         Mockito.verify(client, Mockito.times(3)).batchGetItem(any(BatchGetItemRequest::class.java))
     }
@@ -90,6 +91,7 @@ class DynamoDbJournalReadStoreUnitTests {
 
         assertThat(rows.map { it.journalId }).containsExactly(idA)
         assertThat(unreadLists()).isZero()
+        assertThat(registry.throttleCounts("journal_list")).containsExactly(1.0, 1.0, 0.0)
     }
 
     private fun unreadLists() = registry.get("ranikun.dynamodb.batch.exhausted").tag("operation", "journal_list").counter().count()

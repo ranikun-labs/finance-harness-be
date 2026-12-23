@@ -145,6 +145,7 @@ class DynamoDbJournalCreateUnitAdapterMappingTests {
             .thenReturn(TransactWriteItemsResponse.builder().build())
 
         assertThat(adapter.create(request("map-throttle-once", fingerprint))).isEqualTo(JournalCreateUnitResult.Created(journalId))
+        assertThat(registry.throttleCounts("create")).containsExactly(1.0, 1.0, 0.0)
         Mockito.verify(client, Mockito.times(2)).transactWriteItems(any(TransactWriteItemsRequest::class.java))
     }
 

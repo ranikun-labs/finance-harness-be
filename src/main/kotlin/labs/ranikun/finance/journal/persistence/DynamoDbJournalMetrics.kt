@@ -27,6 +27,8 @@ import java.util.concurrent.TimeUnit
  * - `ranikun.dynamodb.request.duration`: 호출 하나의 최종 결과와 걸린 시간. SDK 내부 재시도와 그 대기를 포함한다.
  * - `ranikun.dynamodb.request.retries`: SDK가 같은 호출을 다시 보낸 횟수. 나중에 성공한 호출의 재전송도 센다.
  * - `ranikun.dynamodb.conflict.retries`·`.exhausted`: 앱이 다른 쓰기에 져서 다시 판정한 횟수와, 끝까지 져서 포기한 건수.
+ * - `ranikun.dynamodb.throttle.retries`: 스로틀로 취소된 쓰기나 못 읽은 본문 때문에 앱이 다시 시도한 횟수.
+ * - `ranikun.dynamodb.throttle.results`: 스로틀을 만난 요청의 결과. 다시 시도해 성공했거나(`success`) 끝까지 막혀 포기했다(`exhausted`).
  * - `ranikun.dynamodb.batch.exhausted`: 호출은 성공했지만 못 읽은 키가 끝까지 남아 목록 요청이 실패한 건수.
  * - `ranikun.journal.idempotency.orphans`: 생성·회고의 멱등 기록이나 회고 목록 항목이 가리킨 본문이 없는 건수.
  *
@@ -41,6 +43,11 @@ class DynamoDbJournalMetrics(private val registry: MeterRegistry) : ExecutionInt
         listOf("create", "append", RETROSPECTIVE_LIST).forEach { orphans(it) }
         listOf("create", "edit", "transition", "append").forEach { exhausted("conflict", it) }
         listOf(JOURNAL_LIST, RETROSPECTIVE_LIST).forEach { exhausted("batch", it) }
+        listOf("create", "edit", "transition", "append", JOURNAL_LIST, RETROSPECTIVE_LIST).forEach {
+            throttleRetries(it)
+            throttleResults(it, "success")
+            throttleResults(it, "exhausted")
+        }
     }
 
     internal fun conflictRetried(operation: String) =
@@ -50,12 +57,24 @@ class DynamoDbJournalMetrics(private val registry: MeterRegistry) : ExecutionInt
 
     internal fun batchExhausted(operation: String) = safely { exhausted("batch", operation).increment() }
 
+    internal fun throttleRetried(operation: String) = safely { throttleRetries(operation).increment() }
+
+    internal fun throttleRecovered(operation: String) = safely { throttleResults(operation, "success").increment() }
+
+    internal fun throttleExhausted(operation: String) = safely { throttleResults(operation, "exhausted").increment() }
+
     internal fun orphanFound(operation: String) = safely { orphans(operation).increment() }
 
     private fun orphans(operation: String): Counter = Counter.builder("ranikun.journal.idempotency.orphans")
         .description("Stored references whose body item is missing")
         .tag("operation", operation)
         .register(registry)
+
+    private fun throttleRetries(operation: String): Counter =
+        registry.counter("ranikun.dynamodb.throttle.retries", "operation", operation)
+
+    private fun throttleResults(operation: String, outcome: String): Counter =
+        registry.counter("ranikun.dynamodb.throttle.results", "operation", operation, "outcome", outcome)
 
     private fun exhausted(kind: String, operation: String): Counter =
         registry.counter("ranikun.dynamodb.$kind.exhausted", "operation", operation)

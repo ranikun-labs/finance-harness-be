@@ -199,11 +199,16 @@ class DynamoDbJournalRetrospectiveAdapter(
             val response = reading("batch-read") { client.batchGetItem(BatchGetItemRequest.builder().requestItems(pending).build()) }
             response.responses()[properties.tableName].orEmpty().mapTo(found, ::toRetrospective)
             pending = response.unprocessedKeys().orEmpty().filterValues { it.keys().isNotEmpty() }
-            if (pending.isEmpty()) return found
+            if (pending.isEmpty()) {
+                if (round > 1) metrics.throttleRecovered(DynamoDbJournalMetrics.RETROSPECTIVE_LIST)
+                return found
+            }
+            if (round < DynamoDbConflictRetry.MAX_ATTEMPTS) metrics.throttleRetried(DynamoDbJournalMetrics.RETROSPECTIVE_LIST)
             DynamoDbConflictRetry.pauseAfter(round)
         }
         // 부분 결과를 정상처럼 돌려주지 않는다. 호출 자체는 성공이라 호출 지표에는 드러나지 않는다.
         metrics.batchExhausted(DynamoDbJournalMetrics.RETROSPECTIVE_LIST)
+        metrics.throttleExhausted(DynamoDbJournalMetrics.RETROSPECTIVE_LIST)
         throw TransientDataAccessResourceException("$SUBJECT DynamoDB batch left unprocessed keys after retries.")
     }
 

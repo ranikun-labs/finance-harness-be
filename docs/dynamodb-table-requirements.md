@@ -196,7 +196,7 @@ DynamoDB 한도는 항목 400KB, `pk` 2,048바이트, `sk` 1,024바이트다. �
 - 쓰기: 트랜잭션이 취소되므로 일부만 저장되는 일은 없다. 앱은 저장 상태를 다시 읽어 판정한 뒤 최대 3번 다시 시도한다. 생성과 회고 추가는 같은 멱등 키로 다시 보내도 안전하다.
 - 목록: 못 읽은 본문만 최대 3번 다시 읽고, 그래도 남으면 실패한다. 부분 목록을 정상처럼 돌려주지 않는다.
 - 위 두 재시도의 대기는 1.2~1.5초이고 요청 하나에서 합계 2초를 넘지 않는다. SDK의 재전송 대기와 쓰기 충돌 재시도의 대기는 따로다. 총 단위가 상한의 몇 배인 요청은 이 대기로 끝나지 않을 수 있다.
-- 지표: 호출 전체가 거부되면 `throttled`로, 목록 일부를 못 읽으면 `ranikun_dynamodb_batch_exhausted_total`로 나타난다.
+- 지표: 호출 전체가 거부되면 `throttled`로, 목록 일부를 끝까지 못 읽으면 `ranikun_dynamodb_batch_exhausted_total`로 나타난다. 앱의 재시도 횟수와 결과는 `ranikun_dynamodb_throttle_retries_total`과 `ranikun_dynamodb_throttle_results_total`이다.
 
 ### 승인값과 다름: 대안
 쓰기 100은 Owner가 처리량과 대조하라고 하며 명시한 값이고, 읽기 100은 기존 DEV 설정을 재사용한 값이다. 둘 다 바꾸지 않았다. 만들기 전에 Owner가 고른다.
@@ -259,6 +259,12 @@ PITR은 원래 테이블을 되돌리지 않고 **새 이름의 테이블**을 �
 
 ## 지표와 경보
 지표 이름과 경보 제안은 [`dynamodb-readstore-design.md`](dynamodb-readstore-design.md)의 "지표와 경보 제안"에 있다. 임계값과 받을 사람은 정해지지 않았다.
+
+2027년 3월 정식 출시 전에 실제 사용량과 비용으로 과금 모드를 다시 검토한다(Owner, 2026-12-23). 소비 용량은 CloudWatch가 테이블별로 기본 제공하므로([AWS 문서](https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/metrics-dimensions.html)) 앱에서 따로 만들지 않는다. 그때 볼 것:
+- 사용량: `ConsumedReadCapacityUnits`, `ConsumedWriteCapacityUnits`의 합계(`Sum`). `TableName`으로 본다. 이 테이블에는 색인이 없다. 색인을 만들면 그 값은 테이블 값에 들어가지 않으므로 `GlobalSecondaryIndexName`을 더해 따로 본다.
+- 순간 사용량: 1분 단위로 모이므로 1초짜리 급증은 낮게 보인다. 상한에 걸렸는지는 `ReadMaxOnDemandThroughputThrottleEvents`, `WriteMaxOnDemandThroughputThrottleEvents`로 본다.
+- 사용자 영향: 앱 지표 `ranikun_dynamodb_throttle_results_total`의 `exhausted`(실패)와 `success`(늦었지만 성공).
+- 비용: 청구서의 실제 금액. 위 [금액 추정](#금액-추정)과 비교한다.
 
 ## 만들기 전 Owner 결정
 Owner가 2026-12-23에 DEV 설계를 승인했다(RPL-607). 처리량, 비용, 복구 요구와 대조하는 조건이다. **테이블 생성, 전환, 데이터 삭제는 승인되지 않았다.** 만들기 전에 적용 승인을 따로 받는다.

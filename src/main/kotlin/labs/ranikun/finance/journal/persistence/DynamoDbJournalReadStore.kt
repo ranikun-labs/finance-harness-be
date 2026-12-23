@@ -77,11 +77,21 @@ class DynamoDbJournalReadStore(
         limitPlusOne: Int,
         type: String?,
     ): List<JournalListRecord> {
+        val throttle = DynamoDbThrottleRetry(DynamoDbJournalMetrics.JOURNAL_LIST, metrics)
+        return throttle.observe { readList(owner, cursor, limitPlusOne, type, throttle) }
+    }
+
+    private fun readList(
+        owner: IdentityUserId,
+        cursor: JournalCursor?,
+        limitPlusOne: Int,
+        type: String?,
+        throttle: DynamoDbThrottleRetry,
+    ): List<JournalListRecord> {
         val result = ArrayList<JournalListRecord>()
         val cursorSortKey = cursor?.let { listSortKey(it.occurredAtUtc, it.journalId) }
         var startKey: Map<String, AttributeValue>? = null
         var missing = false
-        val throttle = DynamoDbThrottleRetry()
         while (result.size < limitPlusOne) {
             val remaining = limitPlusOne - result.size
             // 색인 Query는 삭제·다른 종류 항목이 많아도 왕복이 폭증하지 않도록 최소 100개씩 읽는다.
@@ -201,6 +211,7 @@ class DynamoDbJournalReadStore(
                 if (attempt > maxUnprocessedRetries || !throttle.pause(attempt)) {
                     // 부분 결과를 정상처럼 돌려주지 않는다. 호출 자체는 성공이라 호출 지표에는 드러나지 않는다.
                     metrics.batchExhausted(DynamoDbJournalMetrics.JOURNAL_LIST)
+                    throttle.gaveUp()
                     throw TransientDataAccessResourceException("Journal read DynamoDB batch left unprocessed keys after retries.")
                 }
                 requestItems = unprocessed
