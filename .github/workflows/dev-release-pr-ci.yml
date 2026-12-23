@@ -42,6 +42,8 @@ jobs:
           for f in build/test-results/lambdaTestTask/*.xml; do
             [ -f "$f" ] || continue
             grep -h -E "Caused by|failure message" "$f" | grep -oE "[A-Za-z_][A-Za-z0-9_.$]*(Exception|Error)" | sort | uniq -c | head -40
+            # 시험이 붙인 진단 문구(상태 코드와 오류 코드만 담는다)를 함께 출력한다.
+            grep -ho 'message="[^"]*"' "$f" | cut -c1-300 | sort | uniq -c | head -20
           done
       - name: Build Lambda zip and check unpacked size limit
         run: |
