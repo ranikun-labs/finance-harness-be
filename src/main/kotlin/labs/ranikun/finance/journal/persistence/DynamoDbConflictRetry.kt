@@ -10,15 +10,16 @@ internal object DynamoDbConflictRetry {
     const val MAX_ATTEMPTS = 8
     private const val BASE_MILLIS = 20L
 
-    /** [attempt]가 null이면 다른 쓰기에 졌다는 뜻이다. 다시 읽어 판정하고, 계속 지면 일시 실패로 끝낸다. */
+    /** [attempt]가 null이면 다른 쓰기에 졌다는 뜻이다. 다시 읽어 판정하고, 계속 지면 일시 실패로 끝낸다. 스로틀은 따로 센다. */
     inline fun <T : Any> untilSettled(
         subject: String,
         operationName: String,
         metrics: DynamoDbJournalMetrics,
         attempt: () -> T?,
     ): T {
+        val throttle = DynamoDbThrottleRetry()
         for (round in 1..MAX_ATTEMPTS) {
-            attempt()?.let { return it }
+            throttle.run(attempt)?.let { return it }
             if (round < MAX_ATTEMPTS) metrics.conflictRetried(operationName)
             pauseAfter(round)
         }

@@ -147,7 +147,7 @@ class DynamoDbJournalRetrospectiveAdapter(
                 throw DataIntegrityViolationException("$SUBJECT id collided; nothing was written.")
             }
             if (reasons.any { it in DynamoDbJournalCreateUnitAdapter.THROTTLING_REASONS }) {
-                throw TransientDataAccessResourceException("$SUBJECT DynamoDB append transaction was throttled.")
+                throw DynamoDbTransactionThrottledException("$SUBJECT DynamoDB append transaction was throttled.")
             }
             throw DataAccessResourceFailureException("$SUBJECT DynamoDB append transaction was cancelled (code=TransactionCanceled).")
         } catch (exception: TransactionInProgressException) {

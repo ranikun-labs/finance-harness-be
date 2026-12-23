@@ -81,6 +81,7 @@ class DynamoDbJournalReadStore(
         val cursorSortKey = cursor?.let { listSortKey(it.occurredAtUtc, it.journalId) }
         var startKey: Map<String, AttributeValue>? = null
         var missing = false
+        val throttle = DynamoDbThrottleRetry()
         while (result.size < limitPlusOne) {
             val remaining = limitPlusOne - result.size
             // 색인 Query는 삭제·다른 종류 항목이 많아도 왕복이 폭증하지 않도록 최소 100개씩 읽는다.
@@ -103,7 +104,7 @@ class DynamoDbJournalReadStore(
                 val floor = if (missing) MIN_BODY_BATCH else 1
                 val chunk = candidates.subList(position, minOf(candidates.size, position + need.coerceIn(floor, BATCH_LIMIT)))
                 position += chunk.size
-                val bodies = batchGetBodies(owner, chunk)
+                val bodies = batchGetBodies(owner, chunk, throttle)
                 for (id in chunk) {
                     val body = bodies[id]?.takeUnless { it.containsKey(ATTR_DELETED_AT) }
                     if (body == null) missing = true else result.add(toListRecord(body))
@@ -170,8 +171,12 @@ class DynamoDbJournalReadStore(
         return item
     }
 
-    /** 본문을 가져온다. 호출자가 100개 이하로 나눠 넘기며, UnprocessedKeys는 유한 횟수만 재시도한다. */
-    private fun batchGetBodies(owner: IdentityUserId, ids: List<UUID>): Map<UUID, Map<String, AttributeValue>> {
+    /** 본문을 가져온다. 호출자가 100개 이하로 나눠 넘기며, UnprocessedKeys는 유한 횟수와 요청 전체의 대기 한도 안에서만 재시도한다. */
+    private fun batchGetBodies(
+        owner: IdentityUserId,
+        ids: List<UUID>,
+        throttle: DynamoDbThrottleRetry,
+    ): Map<UUID, Map<String, AttributeValue>> {
         val bodies = HashMap<UUID, Map<String, AttributeValue>>()
         for (chunk in ids.distinct().chunked(BATCH_LIMIT)) {
             var requestItems: Map<String, KeysAndAttributes> = mapOf(
@@ -193,13 +198,12 @@ class DynamoDbJournalReadStore(
                 val unprocessed = response.unprocessedKeys().orEmpty().filterValues { it.keys().isNotEmpty() }
                 if (unprocessed.isEmpty()) break
                 attempt++
-                if (attempt > maxUnprocessedRetries) {
+                if (attempt > maxUnprocessedRetries || !throttle.pause(attempt)) {
                     // 부분 결과를 정상처럼 돌려주지 않는다. 호출 자체는 성공이라 호출 지표에는 드러나지 않는다.
                     metrics.batchExhausted(DynamoDbJournalMetrics.JOURNAL_LIST)
                     throw TransientDataAccessResourceException("Journal read DynamoDB batch left unprocessed keys after retries.")
                 }
                 requestItems = unprocessed
-                Thread.sleep(RETRY_BACKOFF_MILLIS * attempt)
             }
         }
         return bodies
@@ -234,7 +238,6 @@ class DynamoDbJournalReadStore(
         private const val INDEX_QUERY_LIMIT = 100
         /** 빠진 본문을 만난 뒤 BatchGetItem 한 번의 최소 키 수. 1개씩 읽으면 삭제가 많을 때 왕복이 폭증한다. */
         private const val MIN_BODY_BATCH = 25
-        private const val RETRY_BACKOFF_MILLIS = 20L
         private const val OCC_PREFIX = "OCC#"
         private const val ATTR_SK_NAME = "sk"
 

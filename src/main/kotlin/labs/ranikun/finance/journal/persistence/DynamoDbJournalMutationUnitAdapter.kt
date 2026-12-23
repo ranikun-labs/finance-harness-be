@@ -162,7 +162,7 @@ class DynamoDbJournalMutationUnitAdapter(
                 return false
             }
             if (reasons.any { it in DynamoDbJournalCreateUnitAdapter.THROTTLING_REASONS }) {
-                throw TransientDataAccessResourceException("$SUBJECT DynamoDB $operationName transaction was throttled.")
+                throw DynamoDbTransactionThrottledException("$SUBJECT DynamoDB $operationName transaction was throttled.")
             }
             throw DataAccessResourceFailureException(
                 "$SUBJECT DynamoDB $operationName transaction was cancelled (code=TransactionCanceled).",

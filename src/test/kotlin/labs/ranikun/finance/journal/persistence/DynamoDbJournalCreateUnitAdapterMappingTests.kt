@@ -138,6 +138,31 @@ class DynamoDbJournalCreateUnitAdapterMappingTests {
     }
 
     @Test
+    fun throttledCreateIsSentAgainAndSucceeds() {
+        stubGetItem(null)
+        Mockito.`when`(client.transactWriteItems(any(TransactWriteItemsRequest::class.java)))
+            .thenThrow(throttled())
+            .thenReturn(TransactWriteItemsResponse.builder().build())
+
+        assertThat(adapter.create(request("map-throttle-once", fingerprint))).isEqualTo(JournalCreateUnitResult.Created(journalId))
+        Mockito.verify(client, Mockito.times(2)).transactWriteItems(any(TransactWriteItemsRequest::class.java))
+    }
+
+    /** 스로틀을 기다리는 사이 같은 멱등 키의 다른 전송이 저장됐으면 새로 만들지 않고 그 저널을 돌려준다. */
+    @Test
+    fun throttledCreateReplaysTheRecordStoredWhileWaiting() {
+        val stored = GetItemResponse.builder().item(recordItem(fingerprint)).build()
+        Mockito.`when`(client.getItem(any(GetItemRequest::class.java))).thenReturn(GetItemResponse.builder().build(), stored)
+        Mockito.`when`(client.transactWriteItems(any(TransactWriteItemsRequest::class.java))).thenThrow(throttled())
+
+        assertThat(adapter.create(request("map-throttle-replay", fingerprint))).isInstanceOf(JournalCreateUnitResult.Replayed::class.java)
+        Mockito.verify(client, Mockito.times(1)).transactWriteItems(any(TransactWriteItemsRequest::class.java))
+    }
+
+    private fun throttled() = TransactionCanceledException.builder()
+        .cancellationReasons(CancellationReason.builder().code("ThrottlingError").build()).build()
+
+    @Test
     fun replayOfDeletedBodyThrowsJournalDeleted() {
         Mockito.`when`(client.getItem(any(GetItemRequest::class.java)))
             .thenReturn(
