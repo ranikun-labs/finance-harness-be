@@ -115,14 +115,34 @@ class DynamoDbJournalRetrospectiveAdapterMappingTests {
 
     @Test
     fun otherCancellationsAreClassifiedWithoutRetry() {
-        stubFailure(cancelled("None", "None", "ThrottlingError", "None"))
-        assertThatThrownBy { append() }.isInstanceOf(TransientDataAccessResourceException::class.java)
         stubFailure(cancelled("None", "None", "ConditionalCheckFailed", "None"))
         assertThatThrownBy { append() }.isInstanceOf(DataIntegrityViolationException::class.java)
         stubFailure(cancelled("None", "ValidationError", "None", "None"))
         assertThatThrownBy { append() }.isInstanceOf(DataAccessResourceFailureException::class.java)
 
-        assertThat(sentTransactions()).hasSize(3)
+        assertThat(sentTransactions()).hasSize(2)
+    }
+
+    @Test
+    fun throttledAppendIsSentAgainAsANewTransaction() {
+        Mockito.`when`(client.transactWriteItems(any(TransactWriteItemsRequest::class.java)))
+            .thenThrow(cancelled("None", "ThrottlingError", "None", "None"))
+            .thenReturn(TransactWriteItemsResponse.builder().build())
+
+        assertThat(append()).isInstanceOf(JournalRetrospectiveAppendResult.Appended::class.java)
+        assertThat(sentTransactions().map { it.clientRequestToken() }.toSet()).hasSize(2)
+    }
+
+    /** 스로틀을 기다리는 사이 저널이 바뀌었으면 옛 리비전으로 다시 쓰지 않는다. */
+    @Test
+    fun throttledAppendIsJudgedAgainFromTheStoredState() {
+        Mockito.`when`(client.transactWriteItems(any(TransactWriteItemsRequest::class.java))).thenAnswer {
+            items["JOURNAL#$journalId"] = mapOf("revision" to AttributeValue.builder().n("4").build())
+            throw cancelled("ThrottlingError", "None", "None", "None")
+        }
+
+        assertThat(append()).isEqualTo(JournalRetrospectiveAppendResult.RevisionConflict)
+        assertThat(sentTransactions()).hasSize(1)
     }
 
     @Test

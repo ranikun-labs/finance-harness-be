@@ -134,15 +134,23 @@ class DynamoDbJournalMutationUnitAdapterMappingTests {
     fun otherCancellationsAreClassifiedWithoutRetry() {
         stubBodies(body(0))
 
-        stubCancelled("None", "ThrottlingError", "None")
-        assertThatThrownBy { transition(0, JournalLifecycleTarget.DELETED) }.isInstanceOf(TransientDataAccessResourceException::class.java)
         // 조건은 본문에만 걸므로 다른 항목의 조건 실패는 경합이 아니다.
         stubCancelled("None", "None", "ConditionalCheckFailed")
         assertThatThrownBy { transition(0, JournalLifecycleTarget.DELETED) }.isInstanceOf(DataAccessResourceFailureException::class.java)
         stubCancelled("ValidationError", "None", "None")
         assertThatThrownBy { edit(0) }.isInstanceOf(DataAccessResourceFailureException::class.java)
 
-        assertThat(sentTransactions()).hasSize(3)
+        assertThat(sentTransactions()).hasSize(2)
+    }
+
+    @Test
+    fun endlessThrottlingStopsAsTransientAfterABoundedNumberOfAttempts() {
+        stubBodies(body(0))
+        stubCancelled("None", "ThrottlingError", "None")
+
+        assertThatThrownBy { transition(0, JournalLifecycleTarget.DELETED) }.isInstanceOf(TransientDataAccessResourceException::class.java)
+
+        assertThat(sentTransactions()).hasSize(1 + DynamoDbThrottleRetry.MAX_RETRIES)
     }
 
     @Test

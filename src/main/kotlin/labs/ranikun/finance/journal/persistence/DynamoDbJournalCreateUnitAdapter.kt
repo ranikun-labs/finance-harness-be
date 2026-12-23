@@ -52,7 +52,7 @@ const val JOURNAL_CREATE_UNIT_DYNAMODB_ENABLED = "enabled"
  * - 본문 `ConditionalCheckFailed`: journalId 충돌(사실상 불가능). 아무것도 쓰이지 않았고 예외로 실패한다.
  * - `TransactionConflict`: 같은 항목을 건 다른 트랜잭션과 겹침. 승자가 이미 기록됐으면 승자 패배로 처리하고,
  *   아니면 일시 실패([TransientDataAccessResourceException])로 던져 호출자가 재시도하게 한다.
- * - `ThrottlingError`·`ProvisionedThroughputExceeded`: 일시 실패.
+ * - `ThrottlingError`·`ProvisionedThroughputExceeded`: 유한 횟수 다시 시도하고([DynamoDbThrottleRetry]), 그래도 안 되면 일시 실패.
  *
  * 응답 유실 재시도: 쓰기 전 같은 키를 ConsistentRead로 먼저 조회하므로, 앞선 시도가 커밋됐으면 Replayed가 된다.
  * 트랜잭션 안에서 새 journalId를 만들기 때문에 자기 쓰기 판정은 별도로 두지 않는다.
@@ -73,7 +73,10 @@ class DynamoDbJournalCreateUnitAdapter(
     private val metrics: DynamoDbJournalMetrics = DynamoDbJournalMetrics.none(),
 ) : JournalCreateUnitPort {
 
-    override fun create(request: JournalCreateUnitRequest): JournalCreateUnitResult {
+    override fun create(request: JournalCreateUnitRequest): JournalCreateUnitResult =
+        DynamoDbThrottleRetry().run { tryCreate(request) }
+
+    private fun tryCreate(request: JournalCreateUnitRequest): JournalCreateUnitResult {
         val owner = request.owner
         val existing = findRecord(owner, request.idempotencyKey)
         if (existing != null) {
@@ -183,7 +186,7 @@ class DynamoDbJournalCreateUnitAdapter(
                     TransientDataAccessResourceException(MESSAGE_TRANSIENT_CONFLICT)
                 }
             }
-            reasons.any { it in THROTTLING_REASONS } -> TransientDataAccessResourceException(MESSAGE_THROTTLED)
+            reasons.any { it in THROTTLING_REASONS } -> DynamoDbTransactionThrottledException(MESSAGE_THROTTLED)
             else -> DataAccessResourceFailureException("Journal create DynamoDB transaction was cancelled (code=TransactionCanceled).")
         }
     }
