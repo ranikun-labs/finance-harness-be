@@ -175,6 +175,46 @@ class JournalDynamoDbLifecycleApiIntegrationTests {
         assertThat(json(send(get(path), owner))).isEqualTo(page)
     }
 
+    /** 투자 저널과 목록의 커서·유형 필터·크기 검증도 PostgreSQL 없이 같은 계약으로 돈다. */
+    @Test
+    fun investmentsPagingAndTypeFilterKeepTheApiContract() {
+        val owner = "owner-list"
+        val investments = (0..4).map { json(send(createInvestment("buy-$it", it), owner)).get("journalId").asString() }
+        val study = json(send(create("study"), owner)).get("journalId").asString()
+
+        val detail = json(send(get("/finance/journals/${investments[0]}"), owner))
+        assertThat(detail.get("type").asString()).isEqualTo("investment")
+        assertThat(detail.get("assetName").asString()).isEqualTo("asset-0")
+        val changed = patch("/finance/journals/${investments[0]}").contentType(MediaType.APPLICATION_JSON).content(
+            """{"expectedRevision":0,"fields":{"assetName":"edited","action":"sell","reasoning":"r2","emotion":null}}""",
+        )
+        assertThat(send(changed, owner).status).isEqualTo(200)
+        assertThat(json(send(get("/finance/journals/${investments[0]}"), owner)).get("assetName").asString()).isEqualTo("edited")
+
+        assertThat(walk("/finance/journals?limit=2", owner)).isEqualTo(investments.reversed() + study)
+        assertThat(walk("/finance/journals?limit=2&type=investment", owner)).isEqualTo(investments.reversed())
+        assertThat(walk("/finance/journals?limit=2&type=study", owner)).containsExactly(study)
+
+        assertProblem(send(createInvestment("buy-0", 9), owner), 409, "idempotency_key_reused")
+        assertThat(send(get("/finance/journals?limit=101"), owner).status).isEqualTo(400)
+        assertThat(send(get("/finance/journals?type=other"), owner).status).isEqualTo(400)
+    }
+
+    /** 커서가 끝날 때까지 넘기며 저널 ID를 모은다. */
+    private fun walk(url: String, owner: String): List<String> {
+        val ids = ArrayList<String>()
+        var cursor: String? = null
+        do {
+            val request = get(url).apply { cursor?.let { param("cursor", it) } }
+            val response = send(request, owner)
+            assertThat(response.status).isEqualTo(200)
+            val page = json(response)
+            page.get("items").mapTo(ids) { it.get("journalId").asString() }
+            cursor = page.get("nextCursor")?.takeUnless { it.isNull }?.asString()
+        } while (cursor != null)
+        return ids
+    }
+
     /** 멱등 기록만 남고 본문이 사라진 자료 불일치. 응답은 다른 없는 저널과 같고, 로그와 지표로만 드러난다. */
     @Test
     fun replayWithoutBodyStaysNotFoundAndIsCounted() {
@@ -204,6 +244,11 @@ class JournalDynamoDbLifecycleApiIntegrationTests {
     private fun create(key: String = "dynamo-life") = post("/finance/journals").header("Idempotency-Key", key).contentType(MediaType.APPLICATION_JSON)
         .content(
             """{"type":"study","title":"t","keyContent":"k","openQuestions":["q"],"occurredAt":"2026-08-12T14:30","timeZone":"Asia/Seoul"}""",
+        )
+
+    private fun createInvestment(key: String, minute: Int) = post("/finance/journals").header("Idempotency-Key", key)
+        .contentType(MediaType.APPLICATION_JSON).content(
+            """{"type":"investment","assetName":"asset-$minute","action":"buy","reasoning":"r","occurredAt":"2026-08-13T14:0$minute","timeZone":"Asia/Seoul"}""",
         )
 
     private fun edit(id: String, revision: Long) = patch("/finance/journals/$id").contentType(MediaType.APPLICATION_JSON)

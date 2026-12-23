@@ -83,8 +83,10 @@ class DynamoDbJournalReadStore(
         while (result.size < limitPlusOne) {
             val remaining = limitPlusOne - result.size
             // 색인 Query는 삭제·다른 종류 항목이 많아도 왕복이 폭증하지 않도록 최소 100개씩 읽는다.
+            // 커서 뒤 첫 구간에는 버릴 커서 항목이 하나 들어 있다. 그만큼 더 읽지 않으면 1건이 모자라 색인과 본문 25건을 또 읽는다.
+            val discarded = if (cursorSortKey != null && startKey == null) 1 else 0
             val page = try {
-                client.query(listQuery(owner, cursorSortKey, type, maxOf(remaining, INDEX_QUERY_LIMIT), startKey))
+                client.query(listQuery(owner, cursorSortKey, type, maxOf(remaining + discarded, INDEX_QUERY_LIMIT), startKey))
             } catch (exception: SdkException) {
                 throw readFailure("list", exception)
             }
