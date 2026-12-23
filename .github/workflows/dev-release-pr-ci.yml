@@ -30,3 +30,16 @@ jobs:
           java-version: '21'
       - name: Run Finance native tests
         run: ./gradlew test --no-daemon --stacktrace --console=plain
+      # RPL-637: Lambda 핸들러 시험(Testcontainers PostgreSQL, Docker 필요)과 zip 빌드.
+      # 추가 단계만 둔다. 기존 test 단계와 dev-release.yml 배포 경로는 바꾸지 않는다.
+      - name: Run Lambda handler tests
+        run: ./gradlew lambdaTest --no-daemon --stacktrace --console=plain
+      - name: Build Lambda zip and check unpacked size limit
+        run: |
+          set -euo pipefail
+          ./gradlew lambdaZip --no-daemon --console=plain
+          zip=build/distributions/finance-harness-be-lambda-0.0.1-SNAPSHOT.zip
+          ls -l "$zip"
+          unpacked=$(unzip -l "$zip" | awk 'END {print $1}')
+          echo "unpacked bytes: $unpacked (limit 262144000)"
+          test "$unpacked" -lt 262144000
