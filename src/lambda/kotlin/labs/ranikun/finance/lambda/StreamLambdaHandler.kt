@@ -22,7 +22,7 @@ import java.io.OutputStream
  * 진입 구성 조건은 docs/lambda-runtime.md 를 따른다.
  *
  * SnapStart 주의: 초기화 시점에 만든 값(비밀값, 난수 시드, 열린 연결)은 복원본끼리 공유된다.
- * 이 핸들러는 초기화 때 `FINANCE_TRUSTED_CONTEXT_SERVICE_SECRET` 값을 컨텍스트(필터)에 담는다.
+ * 이 핸들러는 초기화 때 `ProtectedValueEnvironmentPostProcessor`가 `APP_PROTECTED_VALUE_REFS`로 읽은 서비스 비밀을 컨텍스트(필터)에 담는다(평문 환경변수 아님).
  * 따라서 SnapStart를 켜기 전에 비밀값 보관 방식을 정해야 한다(docs/lambda-runtime.md 참고). 그 전까지 SnapStart는 끈다.
  */
 class StreamLambdaHandler : RequestStreamHandler {
