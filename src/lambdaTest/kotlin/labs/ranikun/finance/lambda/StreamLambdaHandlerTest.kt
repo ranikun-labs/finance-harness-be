@@ -177,9 +177,13 @@ class StreamLambdaHandlerTest {
         /** 실패 원인 진단용: 응답 본문 전체 대신 오류 코드(code 필드)만 보인다. */
         fun errorCode(): String = runCatching { JsonMapper.builder().build().readTree(body()).get("code")?.asString() }
             .getOrNull() ?: "-"
+        /** 응답 헤더 값. headers 에 없으면 multiValueHeaders 의 첫 값을 본다(API Gateway 응답은 두 맵을 모두 가질 수 있다). */
         fun header(name: String): String? {
-            val headers = raw.get("headers") ?: return null
-            return headers.properties().firstOrNull { it.key.equals(name, ignoreCase = true) }?.value?.asString()
+            raw.get("headers")?.properties()?.firstOrNull { it.key.equals(name, ignoreCase = true) }
+                ?.let { return it.value.asString() }
+            return raw.get("multiValueHeaders")?.properties()
+                ?.firstOrNull { it.key.equals(name, ignoreCase = true) }
+                ?.value?.let { if (it.isArray && it.size() > 0) it.get(0).asString() else null }
         }
     }
 
