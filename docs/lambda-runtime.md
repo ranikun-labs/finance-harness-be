@@ -23,7 +23,7 @@ ECS 배포는 그대로 두고, 같은 코드를 AWS Lambda에서 실행할 수 
 | 신뢰 봉투 | `finance.auth.mode=trusted-context` | ECS(dev 프로필)와 같은 `X-Finance-*` 검증 |
 
 ## 시작 방법 (로컬)
-- 시험: `./gradlew lambdaTest` (Docker 필요. Testcontainers로 PostgreSQL 18.4를 띄운다)
+- 시험: `./gradlew lambdaTestTask` (Docker 필요. `lambdaTest`라는 이름은 소스 세트 작업과 겹쳐 모호하므로 쓰지 않는다. Testcontainers로 PostgreSQL 18.4를 띄운다)
 - zip: `./gradlew lambdaZip` → `build/distributions/finance-harness-be-lambda-<버전>.zip`
 - 시험은 PostgreSQL 스키마를 먼저 Flyway로 적용한 뒤 핸들러를 호출한다. Lambda 자체는 마이그레이션을 실행하지 않는다.
 
