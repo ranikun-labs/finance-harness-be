@@ -50,7 +50,7 @@ class StreamLambdaHandlerTest {
                 body = journalBody("startup probe"),
             ),
         )
-        assertThat(created.status()).isEqualTo(201)
+        assertThat(created.status()).describedAs("create error code=" + created.errorCode()).isEqualTo(201)
         val listed = invoke(event("GET", "/finance/journals", headers = trustedHeaders(subject)))
         assertThat(listed.status()).isEqualTo(200)
         assertThat(json.readTree(listed.body()).get("items").size()).isGreaterThanOrEqualTo(1)
@@ -69,7 +69,7 @@ class StreamLambdaHandlerTest {
                 body = body,
             ),
         )
-        assertThat(created.status()).isEqualTo(201)
+        assertThat(created.status()).describedAs("create error code=" + created.errorCode()).isEqualTo(201)
         val location = requireNotNull(created.header("Location")) { "Location header missing on 201" }
         assertThat(location).startsWith("/finance/journals/")
         assertThat(created.header("X-Request-ID")).isEqualTo("lambda-req-1")
@@ -129,6 +129,9 @@ class StreamLambdaHandlerTest {
     private data class Response(val raw: JsonNode) {
         fun status(): Int = raw.get("statusCode").asInt()
         fun body(): String = raw.get("body")?.asString().orEmpty()
+        /** 실패 원인 진단용: 응답 본문 전체 대신 오류 코드(code 필드)만 보인다. */
+        fun errorCode(): String = runCatching { JsonMapper.builder().build().readTree(body()).get("code")?.asString() }
+            .getOrNull() ?: "-"
         fun header(name: String): String? {
             val headers = raw.get("headers") ?: return null
             return headers.properties().firstOrNull { it.key.equals(name, ignoreCase = true) }?.value?.asString()
