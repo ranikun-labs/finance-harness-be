@@ -17,6 +17,8 @@ jobs:
     if: github.repository == 'ranikun-labs/finance-harness-be' && (github.ref == 'refs/heads/dev' || github.ref == 'refs/heads/main')
     runs-on: ubuntu-latest
     timeout-minutes: 35
+    # finance-harness-fe 읽기 전용 배포 키를 이 environment에만 둔다. 허용 브랜치(dev, main)는 environment 설정이 막는다.
+    environment: finance-fe-read
     services:
       postgres:
         image: postgres:18.4-alpine3.24
@@ -40,6 +42,20 @@ jobs:
           --health-timeout 3s
           --health-retries 30
     steps:
+      # finance-harness-fe는 비공개다. 키는 dev push와 수동 실행에만 전달하고, 없으면 건너뛰지 않고 여기서 실패한다.
+      - name: Require the Finance FE read key
+        env:
+          KEY_ALLOWED: ${{ github.event_name == 'workflow_dispatch' || (github.event_name == 'push' && github.ref == 'refs/heads/dev') }}
+          KEY_PRESENT: ${{ secrets.FINANCE_FE_READ_DEPLOY_KEY != '' }}
+        run: |
+          if [[ "$KEY_ALLOWED" != true ]]; then
+            echo "::error title=Finance FE 접근 불가::FE 읽기 키는 dev push와 수동 실행에만 전달합니다. 이 실행에서는 통합 시험을 하지 않았습니다."
+            exit 1
+          fi
+          if [[ "$KEY_PRESENT" != true ]]; then
+            echo "::error title=Finance FE 접근 불가::environment finance-fe-read에 FINANCE_FE_READ_DEPLOY_KEY가 없습니다. 통합 시험을 하지 않았습니다."
+            exit 1
+          fi
       - name: Check out workflow candidate
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
@@ -66,6 +82,7 @@ jobs:
           repository: ranikun-labs/finance-harness-fe
           ref: db97f7f370276c036c8f3eea57c1b6a73bb12006
           path: finance-fe-source
+          ssh-key: ${{ (github.event_name == 'workflow_dispatch' || (github.event_name == 'push' && github.ref == 'refs/heads/dev')) && secrets.FINANCE_FE_READ_DEPLOY_KEY || '' }}
           persist-credentials: false
       - name: Bind workflow and service source trees
         shell: bash
