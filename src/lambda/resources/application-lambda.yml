@@ -1,0 +1,32 @@
+# Lambda 실행 프로필 (RPL-637). 이 파일은 lambda 산출물(zip)에만 들어간다. main·bootJar·Docker 이미지에는 없다.
+# 저장소 기본값(PostgreSQL, jpa)은 그대로 둔다. 바꾼 것은 아래 네 가지뿐이다.
+#   1) 시작할 때 Flyway 마이그레이션을 실행하지 않는다. 스키마는 ECS 배포 파이프라인이 관리한다.
+#   2) DB 연결 풀을 실행 환경당 2개로 줄인다. Lambda 한 환경은 요청을 한 번에 하나만 처리하므로 2면 충분하다.
+#      실행 환경 수 × 2 가 DB 최대 연결 수가 되므로 함수 예약 동시성으로 상한을 건다.
+#   3) 신뢰 봉투 수신(X-Finance-*)을 켠다. 비밀값은 환경변수로만 받는다.
+#   4) 관리 포트를 따로 열지 않고 health 만 노출한다. prometheus 는 API Gateway 로 노출하지 않는다.
+spring:
+  flyway:
+    enabled: false
+  datasource:
+    hikari:
+      maximum-pool-size: 2
+      minimum-idle: 0
+
+finance:
+  auth:
+    mode: trusted-context
+    trusted-context:
+      # 값이 없거나 짧으면 기동이 실패한다(FinanceTrustedContextConfiguration). 값은 저장소에 쓰지 않는다.
+      service-secret: ${FINANCE_TRUSTED_CONTEXT_SERVICE_SECRET:}
+
+management:
+  server:
+    port:
+  endpoints:
+    web:
+      exposure:
+        include: health
+  endpoint:
+    health:
+      show-details: never

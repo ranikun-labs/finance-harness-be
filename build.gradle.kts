@@ -61,3 +61,59 @@ allOpen {
 tasks.withType<Test> {
 	useJUnitPlatform()
 }
+
+// ---------------------------------------------------------------------------------------------
+// AWS Lambda 실행 산출물 (RPL-637). main, bootJar, Docker 이미지의 의존성에는 들어가지 않는다.
+// Lambda 전용 라이브러리는 lambda* 구성에만 둔다. 구조는 platform-services platform-core/app 과 같다.
+// Handler: labs.ranikun.finance.lambda.StreamLambdaHandler::handleRequest
+// ---------------------------------------------------------------------------------------------
+val lambda: SourceSet by sourceSets.creating {
+	compileClasspath += sourceSets.main.get().output
+	runtimeClasspath += sourceSets.main.get().output
+}
+
+val lambdaImplementation: Configuration by configurations.getting {
+	extendsFrom(configurations.implementation.get())
+}
+val lambdaRuntimeOnly: Configuration by configurations.getting {
+	extendsFrom(configurations.runtimeOnly.get())
+}
+
+dependencies {
+	// springboot4 container 3.0.6 는 Spring Boot 4.0.x 로 빌드됐고 이 저장소는 4.1.0 을 쓴다. 기동 시험(lambdaTest)으로 확인한다.
+	lambdaImplementation("com.amazonaws.serverless:aws-serverless-java-container-springboot4:3.0.6")
+	lambdaImplementation("com.amazonaws:aws-lambda-java-core:1.4.1")
+}
+
+val lambdaTest: SourceSet by sourceSets.creating {
+	compileClasspath += sourceSets.main.get().output + lambda.output
+	runtimeClasspath += sourceSets.main.get().output + lambda.output
+}
+
+val lambdaTestImplementation: Configuration by configurations.getting {
+	extendsFrom(configurations.testImplementation.get(), lambdaImplementation)
+}
+val lambdaTestRuntimeOnly: Configuration by configurations.getting {
+	extendsFrom(configurations.testRuntimeOnly.get(), lambdaRuntimeOnly)
+}
+
+val lambdaTestTask by tasks.registering(Test::class) {
+	group = "verification"
+	description = "Lambda 핸들러를 API Gateway 프록시 이벤트로 직접 호출하는 시험 (Testcontainers PostgreSQL 필요)."
+	testClassesDirs = lambdaTest.output.classesDirs
+	classpath = lambdaTest.runtimeClasspath
+	useJUnitPlatform()
+}
+// check 에만 연결한다. 배포 워크플로(dev-release.yml)의 test 작업은 바꾸지 않는다. PR CI 에서 명시 실행한다.
+tasks.named("check") { dependsOn(lambdaTestTask) }
+
+val lambdaZip by tasks.registering(Zip::class) {
+	group = "build"
+	description = "AWS Lambda 배포 zip (java21). 클래스는 zip 루트, 의존성 jar 는 lib/ 아래."
+	archiveBaseName.set("finance-harness-be-lambda")
+	from(sourceSets.main.get().output)
+	from(lambda.output)
+	into("lib") {
+		from(configurations.named("lambdaRuntimeClasspath"))
+	}
+}
