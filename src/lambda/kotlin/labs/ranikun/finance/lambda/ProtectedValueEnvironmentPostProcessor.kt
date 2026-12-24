@@ -2,6 +2,7 @@ package labs.ranikun.finance.lambda
 
 import org.springframework.boot.EnvironmentPostProcessor
 import org.springframework.boot.SpringApplication
+import org.springframework.boot.context.properties.bind.Binder
 import org.springframework.core.env.ConfigurableEnvironment
 import org.springframework.core.env.EnumerablePropertySource
 import org.springframework.core.env.MapPropertySource
@@ -16,7 +17,7 @@ import java.time.Duration
  * 1) 프로필: `lambda`는 `dev`·`local`·`test`와 함께 활성화되면 시작을 거절한다.
  * 2) DB 연결: `spring.datasource.url`은 `sslmode=verify-full`과 Lambda zip 루트의 RDS CA를 쓴다.
  *    플레이스홀더·이스케이프 문자가 있으면 거절한다. 우회 파라미터와 같은 항목의 중복도 거절한다.
- *    DB 연결을 바꾸는 이름(Hikari·DataSource·Flyway·Liquibase)은 모든 속성원에서 거절한다.
+ *    DB 연결을 바꾸는 이름(Hikari·DataSource·JPA·Flyway·Liquibase)은 모든 속성원에서 거절한다.
  * 3) 비밀: `APP_PROTECTED_VALUE_REFS` = JSON 객체 `{"<Spring 속성 이름>": "<참조>"}`.
  *    참조는 Secrets Manager(`arn:aws:secretsmanager:...[#키]`) 또는 SSM SecureString(`arn:aws:ssm:...:parameter/ranikun/...`)이다.
  *    같은 비밀·파라미터 ARN은 한 번만 조회한다. SSM은 GetParameters(WithDecryption)로 최대 10개씩 나눠 읽고 ARN으로 대응시킨다.
@@ -51,6 +52,7 @@ class ProtectedValueEnvironmentPostProcessor(
         }
         for (property in refs.keys) {
             if (isForbiddenDbOverride(property)) fail(property, DB_OVERRIDE_REASON)
+            if (isMigrationName(property)) fail(property, MIGRATION_REASON)
         }
 
         val deadline = clock() + totalBudget.toNanos()
@@ -146,23 +148,29 @@ class ProtectedValueEnvironmentPostProcessor(
 
     /**
      * 모든 속성원(환경변수, 시스템 속성, SPRING_APPLICATION_JSON, yml)을 훑어 DB 연결을 바꾸는 이름을 거절한다.
-     * 이름은 느슨한 표기(점·하이픈·밑줄·대소문자)를 모두 같은 키로 본다. Flyway·Liquibase는 마이그레이션을 끈 값만 허용한다.
+     * 이름은 느슨한 표기(점·하이픈·밑줄·대소문자)를 모두 같은 키로 본다. 속성원의 이름이나 종류로 예외를 두지 않는다.
+     * Flyway·Liquibase는 연결을 만들지 않는 앱 기본 키와, 꺼진 `enabled`만 허용한다.
      */
     private fun rejectDbConnectionOverrides(environment: ConfigurableEnvironment) {
         for (source in environment.propertySources) {
             if (source !is EnumerablePropertySource<*>) continue
-            // 패키지된 설정 파일(application*.yml)의 마이그레이션 키는 기본값이다. 실제 판정은 아래 유효 값으로 한다.
-            val packagedConfig = source.name.startsWith(CONFIG_DATA_SOURCE_PREFIX)
             for (name in source.propertyNames) {
                 if (isForbiddenDbOverride(name)) fail(name, DB_OVERRIDE_REASON)
-                if (!packagedConfig && isMigrationName(name) && !isDisabledMigrationSwitch(name, source.getProperty(name))) {
-                    fail(name, "migration or second connection is not allowed in lambda")
-                }
+                if (!isMigrationName(name) || name in PACKAGED_MIGRATION_DEFAULTS) continue
+                // 정식 이름의 enabled는 application.yml이 true, application-lambda.yml이 false로 둔다. 아래에서 최종 값으로 판정한다.
+                if (name in MIGRATION_SWITCHES) continue
+                if (!isDisabledMigrationSwitch(name, source.getProperty(name))) fail(name, MIGRATION_REASON)
             }
         }
-        // 유효 값: Flyway는 lambda에서 꺼져 있어야 한다(application-lambda.yml이 끈다).
-        if (environment.getProperty("spring.flyway.enabled", "false").trim().lowercase() != "false") {
-            fail("spring.flyway.enabled", "must be false in lambda")
+        // 최종 값: Spring Boot와 같은 느슨한 이름 해석(Binder)으로 읽는다. 해석할 수 없으면 거절한다.
+        val binder = Binder.get(environment)
+        for (switch in MIGRATION_SWITCHES) {
+            val effective = try {
+                binder.bind(switch, String::class.java).orElse("false")
+            } catch (_: Exception) {
+                fail(switch, "cannot be resolved")
+            }
+            if (!"false".equals(effective?.trim(), ignoreCase = true)) fail(switch, "must be false in lambda")
         }
     }
 
@@ -282,8 +290,23 @@ class ProtectedValueEnvironmentPostProcessor(
         private val PLACEHOLDER_CHARS = setOf('$', '{', '}', '\\')
         private const val PLACEHOLDER_OPEN = "\${"
 
-        private const val CONFIG_DATA_SOURCE_PREFIX = "applicationConfig: ["
         private const val DB_OVERRIDE_REASON = "DB connection override is not allowed"
+        private const val MIGRATION_REASON = "migration or second connection is not allowed in lambda"
+
+        /** 마이그레이션 스위치의 정식 이름. 속성원별 값이 아니라 최종 값이 false여야 한다. */
+        private val MIGRATION_SWITCHES = listOf("spring.flyway.enabled", "spring.liquibase.enabled")
+
+        /** application.yml이 원래 가진 Flyway 키. 연결을 만들지 않고, Flyway가 꺼져 있으면 쓰이지 않으므로 허용한다. */
+        private val PACKAGED_MIGRATION_DEFAULTS = setOf(
+            "spring.flyway.locations", "spring.flyway.baseline-on-migrate", "spring.flyway.validate-on-migrate",
+        )
+
+        private const val JPA_PROPERTIES_KEY = "springjpaproperties"
+
+        /** application.yml의 `hibernate.jdbc.time_zone`(UTC). 시각 변환 설정이며 연결을 만들지 않으므로 이 키 하나만 예외다. */
+        private const val JPA_TIME_ZONE_KEY = "hibernatejdbctimezone"
+        private val JPA_CONNECTION_WORDS = listOf("jdbc", "connection", "datasource")
+
         private const val DATASOURCE_KEY = "springdatasource"
         private const val HIKARI_KEY = "hikari"
         private const val DATA_SOURCE_PROPERTIES_KEY = "datasourceproperties"
@@ -300,10 +323,15 @@ class ProtectedValueEnvironmentPostProcessor(
         /**
          * 이름이 DB 연결을 바꾸는지 판정한다. 점·하이픈·밑줄 차이와 대소문자를 무시한다.
          * 막는 대상: Hikari의 jdbc-url·비밀번호·사용자·데이터소스 클래스·JNDI·드라이버, data-source-properties의 ssl*·socketFactory*·
-         * password·user·username·url, 최상위 driver-class-name·type·jndi-name·xa.*.
+         * password·user·username·url, 최상위 driver-class-name·type·jndi-name·xa.*,
+         * `spring.jpa.properties.*` 중 이름에 jdbc·connection·datasource가 있는 키([JPA_TIME_ZONE_KEY]만 예외).
          */
         internal fun isForbiddenDbOverride(name: String): Boolean {
             val key = name.lowercase().filter { it.isLetterOrDigit() }
+            if (key.startsWith(JPA_PROPERTIES_KEY)) {
+                val jpa = key.removePrefix(JPA_PROPERTIES_KEY)
+                return jpa != JPA_TIME_ZONE_KEY && JPA_CONNECTION_WORDS.any { it in jpa }
+            }
             if (!key.startsWith(DATASOURCE_KEY)) return false
             val rest = key.removePrefix(DATASOURCE_KEY)
             if (rest.startsWith(HIKARI_KEY)) {
