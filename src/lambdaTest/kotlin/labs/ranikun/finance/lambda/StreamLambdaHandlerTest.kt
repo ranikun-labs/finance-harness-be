@@ -1,10 +1,13 @@
 package labs.ranikun.finance.lambda
 
 import com.amazonaws.services.lambda.runtime.Context
+import labs.ranikun.finance.FinanceHarnessBeApplication
 import org.assertj.core.api.Assertions.assertThat
 import org.assertj.core.api.Assertions.assertThatThrownBy
 import org.flywaydb.core.Flyway
 import org.junit.jupiter.api.Test
+import org.springframework.boot.WebApplicationType
+import org.springframework.boot.builder.SpringApplicationBuilder
 import org.testcontainers.postgresql.PostgreSQLContainer
 import org.testcontainers.utility.DockerImageName
 import org.testcontainers.utility.MountableFile
@@ -14,6 +17,7 @@ import java.io.ByteArrayInputStream
 import java.io.ByteArrayOutputStream
 import java.lang.reflect.Proxy
 import java.sql.DriverManager
+import javax.sql.DataSource
 import java.sql.SQLException
 import java.nio.charset.StandardCharsets
 import java.util.Base64
@@ -291,6 +295,32 @@ class StreamLambdaHandlerTest {
         assertThatThrownBy {
             DriverManager.getConnection(verifiedUrl(tls.wrongCaFile.toString()), postgres.username, postgres.password).close()
         }.isInstanceOf(SQLException::class.java)
+    }
+
+    /**
+     * F3(RPL-637 검수): 앱 컨텍스트의 실제 DataSource 연결이 TLS(pg_stat_ssl.ssl=true)로 열리고,
+     * 최종 검사 빈(lambdaDataSourceVerifier)이 lambda 프로필에서 등록되는지 확인한다. 웹 서버는 띄우지 않는다.
+     */
+    @Test
+    fun appDataSourceConnectsOverTlsAndFinalCheckBeanIsRegistered() {
+        val context = SpringApplicationBuilder(FinanceHarnessBeApplication::class.java)
+            .profiles("lambda")
+            .web(WebApplicationType.NONE)
+            .run()
+        try {
+            assertThat(context.containsBean("lambdaDataSourceVerifier")).describedAs("final check bean").isTrue()
+            val dataSource = context.getBean(DataSource::class.java)
+            dataSource.connection.use { connection ->
+                connection.createStatement().use { statement ->
+                    statement.executeQuery("select ssl from pg_stat_ssl where pid = pg_backend_pid()").use { rows ->
+                        assertThat(rows.next()).isTrue()
+                        assertThat(rows.getBoolean(1)).describedAs("app pool connection uses TLS").isTrue()
+                    }
+                }
+            }
+        } finally {
+            context.close()
+        }
     }
 
     private fun verifiedUrl(caPath: String): String =
