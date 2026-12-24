@@ -19,7 +19,7 @@ ECS 배포는 그대로 두고, 같은 코드를 AWS Lambda에서 실행할 수 
 | Hikari 최대 연결 | 2 기본, `FINANCE_DB_POOL_MAX_SIZE`로 조정 (`maximum-pool-size`) | Lambda 실행 환경 하나는 요청을 한 번에 하나만 처리한다. 2면 충분하다. 총 연결 수는 실행 환경 수 × 2이므로 함수 예약 동시성으로 상한을 건다 |
 | Hikari 최소 유휴 | 0 (`minimum-idle`), 유휴 종료 60초, 최대 수명 10분 | 쓰지 않는 실행 환경이 연결을 잡고 있지 않게 한다 |
 | 관리 기능 | 끔 (`management.server.port: -1`, DISABLED) | Lambda에는 ECS식 상태 검사가 없다. 인증 없이 열리는 관리 경로를 만들지 않는다. 포트 -1이면 Boot가 관리 주소 검사도 하지 않는다 |
-| 상태·지표 경로 | `/actuator/health`, `/info`, `/prometheus` 모두 404 | 상태나 지표를 API Gateway로 내보내지 않는다. 기동과 DB 연결은 업무 요청(쓰기 후 읽기)으로 확인한다 |
+| 상태·지표 경로 | `/actuator/health`, `/info`, `/prometheus`, 없는 경로 모두 403(`untrusted_finance_context`, 공개 경로가 아니므로 신원 검사에서 거절) | 상태나 지표를 API Gateway로 내보내지 않는다. 기동과 DB 연결은 업무 요청(쓰기 후 읽기)으로 확인한다 |
 | 관리 주소 | 기본 설정(127.0.0.1)을 그대로 둠 | 포트가 -1이면 주소 검사가 실행되지 않는다. ECS 설정은 바꾸지 않는다 |
 | 신뢰 봉투 | `finance.auth.mode=trusted-context`, 비밀은 `APP_PROTECTED_VALUE_REFS`로 주입 | ECS(dev 프로필)와 같은 `X-Finance-*` 검증 |
 
@@ -41,7 +41,7 @@ ECS 배포는 그대로 두고, 같은 코드를 AWS Lambda에서 실행할 수 
 - 오류(JSON 아님, 빈 값, 잘못된 참조, 키 없음, 권한 거절, 시간 초과)는 시작을 멈추고, 오류 문구에는 속성 이름과 짧은 사유만 남긴다. 값·ARN·응답 본문은 남기지 않는다.
 - 제한 시간: 비밀 읽기 단계 전체가 5초(`TOTAL_READ_BUDGET`)를 공유한다. 호출마다 남은 시간을 그 호출의 제한으로 넘기고, 시도당 2초를 넘지 않는다. SDK의 호출 제한은 재시도를 포함하므로 재시도도 같은 남은 시간 안에서 끝난다. 각 호출 전후에 예산을 확인해 넘으면 시작을 멈춘다. 클라이언트 생성 시간은 이 예산 밖이다.
 - 중복 키: `APP_PROTECTED_VALUE_REFS`에 같은 속성 이름이 두 번 나오면 시작을 거절한다(오류 문구에 키 이름·값 없음).
-- 평문 환경변수 `FINANCE_TRUSTED_CONTEXT_SERVICE_SECRET`는 더 이상 쓰지 않는다.
+- Lambda에서는 평문 환경변수 `FINANCE_TRUSTED_CONTEXT_SERVICE_SECRET`를 쓰지 않는다(ECS의 dev 프로필은 여전히 쓴다).
 
 ## SSM Parameter Store 참조 (RPL-636)
 - `APP_PROTECTED_VALUE_REFS`의 참조는 두 가지다. Secrets Manager `arn:aws:secretsmanager:...[#키]`, 또는 SSM `arn:aws:ssm:<리전>:<12자리 계정>:parameter/ranikun/<env>/<service>/<key>`.
@@ -56,10 +56,13 @@ ECS 배포는 그대로 두고, 같은 코드를 AWS Lambda에서 실행할 수 
 
 ## DB 연결 TLS와 프로필 (RPL-637 후속)
 - 프로필: `lambda`는 `dev`·`local`·`test`와 함께 활성화되면 시작을 거절한다(`ProtectedValueEnvironmentPostProcessor`, 비밀 읽기보다 먼저 확인).
+- 최종 검사: 만들어진 HikariDataSource는 연결 전에 `LambdaDataSourceVerifier`가 한 번 더 본다. 실제 주소가 확정 주소와 정확히 같아야 하고, dataSourceClassName·JNDI가 비어야 하며, dataSourceProperties에 ssl*·socketFactory*·password·user·username·url이 없어야 한다. 어기면 시작을 멈춘다.
+- 비밀 값에 `${`가 있으면 Spring이 다시 풀 수 있으므로 시작을 거절한다(속성 이름만 남긴다). DB 접속 주소에 `$`·`{`·`}`·`\`가 있어도 거절한다.
+- 시작 때 확정하는 연결 값과 우회 차단 목록은 `ProtectedValueEnvironmentPostProcessor`가 소유한다. 아래 목록과 최종 검사에 없는 경로는 막히지 않는다(알려진 한계). 새 Hikari·pgjdbc 옵션이 생기면 목록과 최종 검사를 함께 고친다.
 - `spring.datasource.url`은 시작 때 확정한다. `sslmode=verify-full`과 `sslrootcert=/var/task/rds-ca.pem`을 채우고, 값이 없으면 추가한다.
 - 거절 대상: 더 약한 `sslmode`(disable·allow·prefer·require·verify-ca), 다른 `sslrootcert` 경로, `ssl`·`sslfactory`·`sslfactoryarg`·`sslhostnameverifier` 파라미터, 같은 TLS 파라미터의 중복, `jdbc:postgresql://`이 아닌 URL, URL 없음.
-- CA 파일: Lambda zip 루트의 `rds-ca.pem`만이다. 원본은 `docker/rds-ap-northeast-2-bundle.pem`(SHA-256 `913fb5b814f17af79d4c1622584a8d0ceddf5b0d76fe353d0c7d1186cdd6b229`)이며 ECS 이미지·bootJar에는 넣지 않는다. 새로 내려받은 파일이 아니라 저장소에 있던 파일이다.
-- 시험 DB(Testcontainers PostgreSQL)는 TLS가 없어 강제된 URL로 연결되지 않는다. 따라서 Docker 기반 `StreamLambdaHandlerTest`는 TLS를 제공하는 시험 DB가 준비되기 전까지 실패한다. 이는 설계에 따른 예상 결과이며 우회하지 않았다.
+- CA 파일: Lambda zip 루트의 `rds-ca.pem`만이다. 원본은 `docker/rds-ap-northeast-2-bundle.pem`(SHA-256 `913fb5b814f17af79d4c1622584a8d0ceddf5b0d76fe353d0c7d1186cdd6b229`)이며 bootJar와 Lambda 이외의 산출물에는 `rds-ca.pem` 이름으로 넣지 않는다. ECS 이미지는 같은 번들을 `/etc/finance/rds-ca-bundle.pem`으로 둔다. 새로 내려받은 파일이 아니라 저장소에 있던 파일이다.
+- 시험 DB(Testcontainers PostgreSQL)는 `ssl=on`으로 띄우고, 시험 실행마다 임시 폴더에 만든 시험 CA로 `verify-full` 연결한다(저장소에 키를 두지 않는다). 시험 CA 경로는 코드 전용 시험 주입점(`trustedCaPathForTests`)으로만 바뀌며 환경변수로는 바꿀 수 없다. PR CI의 Lambda 시험 step이 이 구성으로 통과한다(검증 run 51370728670, 2026-12-23). DB 연결 우회 이름(Hikari의 jdbc-url·password·username·driver, data-source-properties의 ssl*, 최상위 driver-class-name·type·jndi·xa)은 모든 속성원과 비밀 참조 키에서 거절한다.
 
 ## DB 풀 설정 우선순위
 - `application-lambda.yml`의 `spring.datasource.hikari.*` 값(maximum-pool-size는 `FINANCE_DB_POOL_MAX_SIZE`, 기본 2, minimum-idle 0, idle-timeout 60000, max-lifetime 600000, connection-timeout 5000)은 기본값이다.

@@ -3,6 +3,7 @@ package labs.ranikun.finance.lambda
 import org.springframework.boot.EnvironmentPostProcessor
 import org.springframework.boot.SpringApplication
 import org.springframework.core.env.ConfigurableEnvironment
+import org.springframework.core.env.EnumerablePropertySource
 import org.springframework.core.env.MapPropertySource
 import tools.jackson.core.StreamReadFeature
 import tools.jackson.databind.JsonNode
@@ -10,17 +11,16 @@ import tools.jackson.databind.json.JsonMapper
 import java.time.Duration
 
 /**
- * Lambda 시작 시 보호 값(비밀)과 DB 연결 TLS 설정을 확정한다(RPL-637, RPL-636).
+ * Lambda 시작 시 보호 값(비밀)과 DB 연결 설정을 확정한다(RPL-637, RPL-636).
  *
  * 1) 프로필: `lambda`는 `dev`·`local`·`test`와 함께 활성화되면 시작을 거절한다.
- * 2) DB 연결: `spring.datasource.url`은 `sslmode=verify-full`과 Lambda zip 루트의 RDS CA(`/var/task/rds-ca.pem`)를 쓴다.
- *    주소에 없으면 채우고, 더 약한 값이나 SSL 우회 파라미터가 있으면 거절한다.
- * 3) 비밀: 고정 계약 `APP_PROTECTED_VALUE_REFS` = JSON 객체 `{"<Spring 속성 이름>": "<참조>"}`.
- *    참조는 둘 중 하나다.
- *    - Secrets Manager: `arn:aws:secretsmanager:...` 또는 `...#<JSON 키>`.
- *    - SSM Parameter Store(SecureString): `arn:aws:ssm:<region>:<12자리 계정>:parameter/ranikun/<env>/<service>/<key>`. `#key`는 없다.
- *    - 같은 비밀·파라미터는 한 번만 조회한다. SSM은 GetParameters(WithDecryption)로 최대 10개씩 나눠 읽는다.
- *    - 중복 키는 거절한다. 모든 읽기가 하나의 전체 제한 시간(5초)을 공유한다.
+ * 2) DB 연결: `spring.datasource.url`은 `sslmode=verify-full`과 Lambda zip 루트의 RDS CA를 쓴다.
+ *    플레이스홀더·이스케이프 문자가 있으면 거절한다. 우회 파라미터와 같은 항목의 중복도 거절한다.
+ *    DB 연결을 바꾸는 이름(Hikari·DataSource·Flyway·Liquibase)은 모든 속성원에서 거절한다.
+ * 3) 비밀: `APP_PROTECTED_VALUE_REFS` = JSON 객체 `{"<Spring 속성 이름>": "<참조>"}`.
+ *    참조는 Secrets Manager(`arn:aws:secretsmanager:...[#키]`) 또는 SSM SecureString(`arn:aws:ssm:...:parameter/ranikun/...`)이다.
+ *    같은 비밀·파라미터 ARN은 한 번만 조회한다. SSM은 GetParameters(WithDecryption)로 최대 10개씩 나눠 읽고 ARN으로 대응시킨다.
+ *    값에 `${`가 있으면 Spring이 다시 풀 수 있으므로 거절한다. 모든 읽기가 하나의 전체 제한 시간(5초)을 공유한다.
  * 4) 오류 문구에는 속성 이름과 짧은 사유만 남긴다. 값·ARN·계정·URL·응답 본문·원인 예외는 남기지 않는다.
  *
  * `lambda` 프로필에서만 동작한다. ECS 등 다른 실행에는 영향이 없다.
@@ -39,6 +39,7 @@ class ProtectedValueEnvironmentPostProcessor(
     override fun postProcessEnvironment(environment: ConfigurableEnvironment, application: SpringApplication) {
         if (LAMBDA_PROFILE !in environment.activeProfiles) return
         rejectForbiddenProfiles(environment)
+        rejectDbConnectionOverrides(environment)
 
         val dbUrl = normalizedDbUrl(environment)
 
@@ -47,6 +48,9 @@ class ProtectedValueEnvironmentPostProcessor(
         val refs = parseRefs(rawRefs)
         for (required in REQUIRED_PROPERTIES) {
             if (required !in refs) fail(required, "not declared in $REFS_VARIABLE")
+        }
+        for (property in refs.keys) {
+            if (isForbiddenDbOverride(property)) fail(property, DB_OVERRIDE_REASON)
         }
 
         val deadline = clock() + totalBudget.toNanos()
@@ -79,6 +83,9 @@ class ProtectedValueEnvironmentPostProcessor(
         readSsmParameters(ssmRefs, deadline, values)
 
         if (values.values.any { it.isBlank() }) fail("protected values", "blank value")
+        for ((property, value) in values) {
+            if (value.contains(PLACEHOLDER_OPEN)) fail(property, "value contains placeholder syntax")
+        }
 
         values[DB_URL_PROPERTY] = dbUrl
         environment.propertySources.addFirst(MapPropertySource(SOURCE_NAME, values.toMap()))
@@ -137,17 +144,33 @@ class ProtectedValueEnvironmentPostProcessor(
         if (clock() > deadline) fail("secret reads", "total time limit exceeded")
     }
 
+    /**
+     * 모든 속성원(환경변수, 시스템 속성, SPRING_APPLICATION_JSON, yml)을 훑어 DB 연결을 바꾸는 이름을 거절한다.
+     * 이름은 느슨한 표기(점·하이픈·밑줄·대소문자)를 모두 같은 키로 본다. Flyway·Liquibase는 마이그레이션을 끈 값만 허용한다.
+     */
+    private fun rejectDbConnectionOverrides(environment: ConfigurableEnvironment) {
+        for (source in environment.propertySources) {
+            if (source !is EnumerablePropertySource<*>) continue
+            for (name in source.propertyNames) {
+                if (isForbiddenDbOverride(name)) fail(name, DB_OVERRIDE_REASON)
+                if (isMigrationName(name) && !isDisabledMigrationSwitch(name, source.getProperty(name))) {
+                    fail(name, "migration or second connection is not allowed in lambda")
+                }
+            }
+        }
+    }
+
     private fun rejectForbiddenProfiles(environment: ConfigurableEnvironment) {
         val combined = environment.activeProfiles.filter { it in FORBIDDEN_PROFILES }
         if (combined.isNotEmpty()) fail("active profiles", "lambda cannot be combined with dev, local or test")
     }
 
     /** 운영은 항상 zip 루트 CA다. 시험 주입점은 코드에서만 바꾸며, 환경변수·속성으로는 바꿀 수 없다. */
-    private fun rdsCaPath(): String = trustedCaPathForTests ?: LAMBDA_RDS_CA_PATH
+    private fun rdsCaPath(): String = runtimeCaPath()
 
     /**
      * DB URL의 TLS 설정을 확정한다. 약한 값은 고치지 않고 거절한다. 값이 없는 항목만 채운다.
-     * 우회 가능 파라미터(ssl, sslfactory, sslfactoryarg, sslhostnameverifier)와 같은 항목의 중복은 모두 거절한다.
+     * `$`·`{`·`}`·`\`가 있으면 거절한다. Spring이 검사 뒤에 다시 풀어 다른 주소가 될 수 있기 때문이다.
      */
     private fun normalizedDbUrl(environment: ConfigurableEnvironment): String {
         val raw = try {
@@ -156,6 +179,7 @@ class ProtectedValueEnvironmentPostProcessor(
             null
         } ?: fail(DB_URL_PROPERTY, "missing or unresolved")
         if (!raw.startsWith(JDBC_PREFIX)) fail(DB_URL_PROPERTY, "must be a jdbc:postgresql URL")
+        if (raw.any { it in PLACEHOLDER_CHARS }) fail(DB_URL_PROPERTY, "contains placeholder or escape syntax")
 
         val base = raw.substringBefore('?')
         val params = raw.substringAfter('?', "").split('&').filter { it.isNotEmpty() }
@@ -246,12 +270,70 @@ class ProtectedValueEnvironmentPostProcessor(
         /** Lambda zip 루트에 들어가는 RDS CA 번들(docker/rds-ap-northeast-2-bundle.pem, SHA-256 913fb5b8…b229). */
         const val LAMBDA_RDS_CA_PATH = "/var/task/rds-ca.pem"
         private val SSL_PARAMS = setOf("sslmode", "sslrootcert")
-        private val SSL_BYPASS_PARAMS = setOf("ssl", "sslfactory", "sslfactoryarg", "sslhostnameverifier")
+        private val SSL_BYPASS_PARAMS = setOf(
+            "ssl", "sslfactory", "sslfactoryarg", "sslhostnameverifier", "socketfactory", "socketfactoryarg",
+        )
+        private val PLACEHOLDER_CHARS = setOf('$', '{', '}', '\\')
+        private const val PLACEHOLDER_OPEN = "\${"
+
+        private const val DB_OVERRIDE_REASON = "DB connection override is not allowed"
+        private const val DATASOURCE_KEY = "springdatasource"
+        private const val HIKARI_KEY = "hikari"
+        private const val DATA_SOURCE_PROPERTIES_KEY = "datasourceproperties"
+
+        /** 정규화된 키(소문자·영숫자만)에서 Hikari가 URL·자격·드라이버를 덮는 이름들. */
+        private val HIKARI_FORBIDDEN = setOf(
+            "jdbcurl", "password", "username", "user", "datasourceclassname", "datasourcejndi", "driverclassname",
+        )
+        private val DATA_SOURCE_PROPERTIES_FORBIDDEN = setOf("password", "user", "username", "url")
+
+        /** Spring DataSource 최상위에서 다른 드라이버·구현·JNDI로 바꾸는 이름. */
+        private val TOP_LEVEL_FORBIDDEN = setOf("driverclassname", "type", "jndiname")
+
+        /**
+         * 이름이 DB 연결을 바꾸는지 판정한다. 점·하이픈·밑줄 차이와 대소문자를 무시한다.
+         * 막는 대상: Hikari의 jdbc-url·비밀번호·사용자·데이터소스 클래스·JNDI·드라이버, data-source-properties의 ssl*·socketFactory*·
+         * password·user·username·url, 최상위 driver-class-name·type·jndi-name·xa.*.
+         */
+        internal fun isForbiddenDbOverride(name: String): Boolean {
+            val key = name.lowercase().filter { it.isLetterOrDigit() }
+            if (!key.startsWith(DATASOURCE_KEY)) return false
+            val rest = key.removePrefix(DATASOURCE_KEY)
+            if (rest.startsWith(HIKARI_KEY)) {
+                val hikari = rest.removePrefix(HIKARI_KEY)
+                if (hikari in HIKARI_FORBIDDEN) return true
+                if (hikari.startsWith(DATA_SOURCE_PROPERTIES_KEY)) {
+                    val tail = hikari.removePrefix(DATA_SOURCE_PROPERTIES_KEY)
+                    return tail.startsWith("ssl") || tail.startsWith("socketfactory") || tail in DATA_SOURCE_PROPERTIES_FORBIDDEN
+                }
+                return false
+            }
+            return rest in TOP_LEVEL_FORBIDDEN || rest.startsWith("xa")
+        }
+
+        /** 마이그레이션·두 번째 연결 이름. `spring.flyway.*`, `spring.liquibase.*`. */
+        private fun isMigrationName(name: String): Boolean {
+            val key = name.lowercase().filter { it.isLetterOrDigit() }
+            return key.startsWith("springflyway") || key.startsWith("springliquibase")
+        }
+
+        /** 마이그레이션을 끄는 스위치(`...enabled=false`)만 허용한다. 그 밖의 값과 이름은 거절한다. */
+        private fun isDisabledMigrationSwitch(name: String, value: Any?): Boolean {
+            val key = name.lowercase().filter { it.isLetterOrDigit() }
+            val isSwitch = key == "springflywayenabled" || key == "springliquibaseenabled"
+            return isSwitch && value?.toString()?.trim()?.equals("false", ignoreCase = true) == true
+        }
+
+        /** 연결 주소에서 TLS를 바꿀 수 있는 파라미터인지. 최종 검사도 같은 목록을 쓴다. */
+        internal fun isBypassUrlParam(lowerName: String): Boolean = lowerName in SSL_BYPASS_PARAMS
+
+        /** 최종 검사가 기대하는 CA 경로(운영은 zip 루트, 시험은 주입된 경로). */
+        internal fun runtimeCaPath(): String = trustedCaPathForTests ?: LAMBDA_RDS_CA_PATH
 
         /** 비밀 읽기 전체 예산. Secrets Manager와 SSM 읽기가 함께 쓴다. 호출 수와 무관하게 이 시간을 넘지 않는다. */
         val TOTAL_READ_BUDGET: Duration = Duration.ofSeconds(5)
 
-        /** SSM GetParameters 한 번의 최대 이름 수. */
+        /** SSM GetParameters 한 번의 최대 항목 수. */
         const val SSM_BATCH_SIZE = 10
         const val SECURE_STRING_TYPE = "SecureString"
         const val PLACEHOLDER_PREFIX = "PLACEHOLDER"
@@ -285,7 +367,7 @@ class ProtectedValueEnvironmentPostProcessor(
             """(arn:aws(?:-[a-z]+)*:secretsmanager:([a-z]{2}(?:-[a-z]+)+-\d):\d{12}:secret:[^#\s]+)(?:#([^#\s]+))?""",
         )
 
-        /** 그룹 1: 리전, 그룹 2: 계정(사용하지 않는다·기록하지 않는다), 그룹 3: `ranikun/<env>/<service>/<key>`. */
+        /** 그룹 1: 리전, 그룹 2: 계정(기록하지 않는다), 그룹 3: `ranikun/<env>/<service>/<key>`. */
         private val SSM_REF_PATTERN = Regex(
             """arn:aws(?:-[a-z]+)*:ssm:([a-z]{2}(?:-[a-z]+)+-\d):(\d{12}):parameter/(ranikun/[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+)""",
         )
