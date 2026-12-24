@@ -151,12 +151,18 @@ class ProtectedValueEnvironmentPostProcessor(
     private fun rejectDbConnectionOverrides(environment: ConfigurableEnvironment) {
         for (source in environment.propertySources) {
             if (source !is EnumerablePropertySource<*>) continue
+            // 패키지된 설정 파일(application*.yml)의 마이그레이션 키는 기본값이다. 실제 판정은 아래 유효 값으로 한다.
+            val packagedConfig = source.name.startsWith(CONFIG_DATA_SOURCE_PREFIX)
             for (name in source.propertyNames) {
                 if (isForbiddenDbOverride(name)) fail(name, DB_OVERRIDE_REASON)
-                if (isMigrationName(name) && !isDisabledMigrationSwitch(name, source.getProperty(name))) {
+                if (!packagedConfig && isMigrationName(name) && !isDisabledMigrationSwitch(name, source.getProperty(name))) {
                     fail(name, "migration or second connection is not allowed in lambda")
                 }
             }
+        }
+        // 유효 값: Flyway는 lambda에서 꺼져 있어야 한다(application-lambda.yml이 끈다).
+        if (environment.getProperty("spring.flyway.enabled", "false").trim().lowercase() != "false") {
+            fail("spring.flyway.enabled", "must be false in lambda")
         }
     }
 
@@ -276,6 +282,7 @@ class ProtectedValueEnvironmentPostProcessor(
         private val PLACEHOLDER_CHARS = setOf('$', '{', '}', '\\')
         private const val PLACEHOLDER_OPEN = "\${"
 
+        private const val CONFIG_DATA_SOURCE_PREFIX = "applicationConfig: ["
         private const val DB_OVERRIDE_REASON = "DB connection override is not allowed"
         private const val DATASOURCE_KEY = "springdatasource"
         private const val HIKARI_KEY = "hikari"

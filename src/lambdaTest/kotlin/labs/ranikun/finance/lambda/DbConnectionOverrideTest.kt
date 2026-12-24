@@ -166,6 +166,28 @@ class DbConnectionOverrideTest {
         )
     }
 
+    /** 패키지된 설정(main application.yml)의 flyway 기본값은 lambda 설정이 끄면 통과한다. 사용자 환경변수는 거절한다. */
+    @Test
+    fun packagedFlywayDefaultsPassWhenLambdaConfigDisablesIt() {
+        val env = StandardEnvironment()
+        env.setActiveProfiles("lambda")
+        env.propertySources.addFirst(MapPropertySource("applicationConfig: [classpath:/application.yml]", mapOf(
+            "spring.flyway.enabled" to "true",
+            "spring.flyway.locations" to "classpath:db/migration",
+        )))
+        env.propertySources.addFirst(MapPropertySource("applicationConfig: [classpath:/application-lambda.yml]", mapOf(
+            "spring.flyway.enabled" to "false",
+        )))
+        env.propertySources.addFirst(MapPropertySource("test-base-env", mapOf(
+            ProtectedValueEnvironmentPostProcessor.REFS_VARIABLE to defaultRefs,
+            "spring.datasource.url" to plainUrl,
+        )))
+        run(env)
+        assertThat(env.getProperty("spring.datasource.url")).isEqualTo(
+            "$plainUrl?sslmode=verify-full&sslrootcert=/var/task/rds-ca.pem",
+        )
+    }
+
     // ----- helpers ---------------------------------------------------------------------------
 
     private fun assertRejects(extra: Map<String, Any>, nameInMessage: String, refs: String = defaultRefs) {
