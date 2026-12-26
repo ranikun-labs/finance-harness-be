@@ -242,6 +242,67 @@ class DbConnectionOverrideTest {
         }
     }
 
+    /** connection-fetch=lazy는 DataSource를 프록시로 감싸 검사를 빠뜨리게 한다. 이름 자체를 거절한다(RPL-637). */
+    @Test
+    fun connectionFetchPropertyIsRejected() {
+        assertRejects(mapOf("spring.datasource.connection-fetch" to "lazy"), "spring.datasource.connection-fetch")
+    }
+
+    @Test
+    fun hikariCredentialsPropertyIsRejected() {
+        assertRejects(mapOf("spring.datasource.hikari.credentials.username" to "x-value"), "spring.datasource.hikari.credentials.username")
+    }
+
+    @Test
+    fun hikariCredentialsProviderClassNameIsRejected() {
+        assertRejects(
+            mapOf("spring.datasource.hikari.credentials-provider-class-name" to "x.Y"),
+            "spring.datasource.hikari.credentials-provider-class-name",
+        )
+    }
+
+    @Test
+    fun gssEncModeInUrlIsRejected() {
+        assertRejects(
+            mapOf("spring.datasource.url" to "jdbc:postgresql://db.example.internal:5432/finance?gssEncMode=disable"),
+            "connection address override",
+        )
+    }
+
+    @Test
+    fun serviceInUrlIsRejected() {
+        assertRejects(
+            mapOf("spring.datasource.url" to "jdbc:postgresql://db.example.internal:5432/finance?service=other"),
+            "connection address override",
+        )
+    }
+
+    /** `${X}`를 풀 수 없으면 Spring 원인 예외에 원문(ARN)이 들어 있다. 변수 이름만 남기고 원인 예외는 잇지 않는다. */
+    @Test
+    fun unresolvedPlaceholderInRefsNamesOnlyTheVariableAndHasNoCause() {
+        val refs = """{"finance.auth.trusted-context.service-secret":"$arnTrusted${'$'}{MISSING_VAR_637}",""" +
+            """"spring.datasource.password":"$arnDb#password"}"""
+        val env = lambdaEnvironment(emptyMap(), refs = refs)
+        assertThatThrownBy { run(env) }
+            .isInstanceOf(ProtectedValueException::class.java)
+            .hasMessageContaining("MISSING_VAR_637")
+            .hasMessageNotContaining(arnTrusted)
+            .hasMessageNotContaining("arn:aws")
+            .hasNoCause()
+    }
+
+    /** JSON 키가 속성 이름 형식이 아니면 키를 출력하지 않고 거절한다. */
+    @Test
+    fun refKeyThatIsNotAPropertyNameIsRejectedWithoutPrintingIt() {
+        val refs = """{"not a property key!":"$arnTrusted",""" +
+            """"finance.auth.trusted-context.service-secret":"$arnTrusted","spring.datasource.password":"$arnDb#password"}"""
+        val env = lambdaEnvironment(emptyMap(), refs = refs)
+        assertThatThrownBy { run(env) }
+            .isInstanceOf(ProtectedValueException::class.java)
+            .hasMessageNotContaining("not a property key!")
+            .hasMessageNotContaining(arnTrusted)
+    }
+
     // ----- helpers ---------------------------------------------------------------------------
 
     private fun assertRejects(extra: Map<String, Any>, nameInMessage: String, refs: String = defaultRefs) {

@@ -5,9 +5,10 @@ import org.springframework.beans.factory.config.BeanPostProcessor
 import org.springframework.context.annotation.Bean
 import org.springframework.context.annotation.Configuration
 import org.springframework.context.annotation.Profile
+import javax.sql.DataSource
 
 /**
- * 만들어진 HikariDataSource를 연결 전에 다시 검사한다(RPL-637 검수, 목록 검사의 빈틈을 막는 최종 단계).
+ * 만들어진 DataSource(프록시면 안쪽 HikariDataSource)를 연결 전에 다시 검사한다(RPL-637 검수, 목록 검사의 빈틈을 막는 최종 단계).
  * 환경 값과 비교하지 않고 Hikari가 실제로 가진 주소를 직접 검사한다. 연결은 하지 않는다.
  * - 주소에 플레이스홀더·이스케이프 문자가 없고 `jdbc:postgresql://`로 시작해야 한다.
  * - `sslmode=verify-full`이 정확히 1개, `sslrootcert`가 정확히 1개이며 CA 경로가 고정 경로와 같아야 한다.
@@ -17,6 +18,23 @@ import org.springframework.context.annotation.Profile
  * 오류 문구에는 속성 이름만 남긴다. 주소·값은 남기지 않는다.
  */
 object LambdaDataSourceVerifier {
+
+    /**
+     * DataSource 빈을 검사한다. `connection-fetch=lazy` 등으로 Boot이 감싼 프록시면 unwrap해 뒤의 Hikari를 검사한다.
+     * 빈 종류나 BPP 실행 순서에 기대지 않는다. Hikari를 찾지 못하면 연결 전에 거절한다.
+     */
+    fun verifyDataSource(bean: DataSource, caPath: String): HikariDataSource {
+        val hikari = unwrapHikari(bean) ?: fail("DataSource", "is not a HikariDataSource or a wrapper of one")
+        verifyBuilt(hikari, caPath)
+        return hikari
+    }
+
+    private fun unwrapHikari(bean: DataSource): HikariDataSource? =
+        try {
+            if (bean.isWrapperFor(HikariDataSource::class.java)) bean.unwrap(HikariDataSource::class.java) else null
+        } catch (_: Exception) {
+            null
+        }
 
     fun verifyBuilt(hikari: HikariDataSource, caPath: String) {
         val url = hikari.jdbcUrl
@@ -67,8 +85,8 @@ class LambdaDataSourceConfiguration {
         @JvmStatic
         fun lambdaDataSourceVerifier(): BeanPostProcessor = object : BeanPostProcessor {
             override fun postProcessAfterInitialization(bean: Any, beanName: String): Any? {
-                if (bean is HikariDataSource) {
-                    LambdaDataSourceVerifier.verifyBuilt(bean, ProtectedValueEnvironmentPostProcessor.runtimeCaPath())
+                if (bean is DataSource) {
+                    LambdaDataSourceVerifier.verifyDataSource(bean, ProtectedValueEnvironmentPostProcessor.runtimeCaPath())
                 }
                 return bean
             }

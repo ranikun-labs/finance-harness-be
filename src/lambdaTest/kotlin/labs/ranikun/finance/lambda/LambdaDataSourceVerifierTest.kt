@@ -4,6 +4,8 @@ import com.zaxxer.hikari.HikariDataSource
 import org.assertj.core.api.Assertions.assertThatCode
 import org.assertj.core.api.Assertions.assertThatThrownBy
 import org.junit.jupiter.api.Test
+import org.springframework.jdbc.datasource.DriverManagerDataSource
+import org.springframework.jdbc.datasource.LazyConnectionDataSourceProxy
 
 /**
  * 최종 DataSource 검사 시험(RPL-637 검수). 목록 검사를 거치지 않고 Hikari 객체를 직접 만든다.
@@ -87,4 +89,35 @@ class LambdaDataSourceVerifierTest {
             .hasMessageContaining("dataSourceJNDI")
             .hasMessageNotContaining("java:comp")
     }
+
+    /**
+     * spring.datasource.connection-fetch=lazy면 Boot이 DataSource를 프록시로 감싼다. `bean is HikariDataSource`는 거짓이므로
+     * 프록시 뒤의 Hikari를 unwrap해서 검사해야 한다. 수정 전에는 이 경로가 검사 없이 통과했다.
+     */
+    @Test
+    fun lazyProxyAroundAnUnsafeHikariIsRejectedThroughTheBeanPostProcessor() {
+        val proxy = LazyConnectionDataSourceProxy(dataSource("jdbc:postgresql://db.example.internal:5432/finance?sslmode=disable"))
+        assertThatThrownBy { bpp().postProcessAfterInitialization(proxy, "dataSource") }
+            .isInstanceOf(ProtectedValueException::class.java)
+            .hasMessageContaining("connection URL")
+            .hasMessageNotContaining("sslmode=disable")
+    }
+
+    @Test
+    fun lazyProxyAroundTheFixedHikariPasses() {
+        val proxy = LazyConnectionDataSourceProxy(dataSource())
+        assertThatCode { bpp().postProcessAfterInitialization(proxy, "dataSource") }.doesNotThrowAnyException()
+    }
+
+    /** Hikari를 끝내 찾지 못하는 DataSource는 연결 전에 거절한다. */
+    @Test
+    fun dataSourceWithoutAHikariBehindItIsRejected() {
+        val plain = DriverManagerDataSource("jdbc:postgresql://db.example.internal:5432/finance?sslmode=disable")
+        assertThatThrownBy { bpp().postProcessAfterInitialization(plain, "dataSource") }
+            .isInstanceOf(ProtectedValueException::class.java)
+            .hasMessageContaining("DataSource")
+            .hasMessageNotContaining("sslmode=disable")
+    }
+
+    private fun bpp() = LambdaDataSourceConfiguration.lambdaDataSourceVerifier()
 }
