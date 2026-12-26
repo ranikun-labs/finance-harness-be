@@ -41,15 +41,29 @@ ECS 배포는 그대로 두고, 같은 코드를 AWS Lambda에서 실행할 수 
 - 오류(JSON 아님, 빈 값, 잘못된 참조, 키 없음, 권한 거절, 시간 초과)는 시작을 멈추고, 오류 문구에는 속성 이름과 짧은 사유만 남긴다. 값·ARN·응답 본문은 남기지 않는다.
 - 제한 시간: 비밀 읽기 단계 전체가 5초(`TOTAL_READ_BUDGET`)를 공유한다. 호출마다 남은 시간을 그 호출의 제한으로 넘기고, 시도당 2초를 넘지 않는다. SDK의 호출 제한은 재시도를 포함하므로 재시도도 같은 남은 시간 안에서 끝난다. 각 호출 전후에 예산을 확인해 넘으면 시작을 멈춘다. 클라이언트 생성 시간은 이 예산 밖이다.
 - 중복 키: `APP_PROTECTED_VALUE_REFS`에 같은 속성 이름이 두 번 나오면 시작을 거절한다(오류 문구에 키 이름·값 없음).
-- 평문 환경변수 `FINANCE_TRUSTED_CONTEXT_SERVICE_SECRET`는 더 이상 쓰지 않는다.
+- Lambda에서는 평문 환경변수 `FINANCE_TRUSTED_CONTEXT_SERVICE_SECRET`를 쓰지 않는다(ECS의 dev 프로필은 여전히 쓴다).
+
+## SSM Parameter Store 참조 (RPL-636)
+- `APP_PROTECTED_VALUE_REFS`의 참조는 두 가지다. Secrets Manager `arn:aws:secretsmanager:...[#키]`, 또는 SSM `arn:aws:ssm:<리전>:<12자리 계정>:parameter/ranikun/<env>/<service>/<key>`.
+- SSM 참조에는 `#키`가 없다. 값 1개당 SecureString 파라미터 1개다. 형식이 맞지 않으면(`#키` 포함, 다른 경로) 시작을 거절한다.
+- 읽기: GetParameters, WithDecryption=true. 같은 리전의 같은 이름은 한 번만 조회하고, 한 번에 최대 10개씩 나눈다. 응답은 요청 순서가 아니므로 이름으로 대응시킨다.
+- 거절(시작 중단, 오류에는 속성 이름과 사유만): InvalidParameters에 있음, 응답에 없음, SecureString이 아님(String 등), 빈 값, `PLACEHOLDER`로 시작하거나 `REPLACE_ME`인 자리표시 값, 권한 거절·시간 초과 등 읽기 실패.
+- 제한 시간: Secrets Manager와 SSM 읽기가 전체 5초 예산을 공유한다. 호출 전후에 예산을 확인하고, 넘으면 시작을 멈춘다.
+- 계정 확인: 요청은 참조 ARN 전체(계정 포함)로 하고, 응답 파라미터 ARN이 요청 ARN과 정확히 같아야 한다. 없거나 다르면 속성 이름만 남기고 시작을 거절한다. 다른 계정의 같은 이름을 실행 계정 값으로 채우지 않는다.
+- 엔드포인트는 코드에 고정하지 않는다. IPv6·듀얼스택은 SDK 표준 설정(예: `AWS_USE_DUALSTACK_ENDPOINT`)을 따른다.
+- SDK `ssm`은 lambda 소스셋에만 들어간다(`lambdaImplementation`). ECS·bootJar에는 없다.
+- 실제 AWS 호출 시험은 하지 않았다(NOT_RUN). 가짜 구현 시험(`SsmReferenceTest`)만 있다.
 
 ## DB 연결 TLS와 프로필 (RPL-637 후속)
 - 프로필: `lambda`는 `dev`·`local`·`test`와 함께 활성화되면 시작을 거절한다(`ProtectedValueEnvironmentPostProcessor`, 비밀 읽기보다 먼저 확인).
 - 최종 검사: 만들어진 HikariDataSource는 연결 전에 `LambdaDataSourceVerifier`가 한 번 더 본다. 실제 주소가 확정 주소와 정확히 같아야 하고, dataSourceClassName·JNDI가 비어야 하며, dataSourceProperties에 ssl*·socketFactory*·password·user·username·url이 없어야 한다. 어기면 시작을 멈춘다.
+- 비밀 값에 `${`가 있으면 Spring이 다시 풀 수 있으므로 시작을 거절한다(속성 이름만 남긴다). DB 접속 주소에 `$`·`{`·`}`·`\`가 있어도 거절한다.
 - 시작 때 확정하는 연결 값과 우회 차단 목록은 `ProtectedValueEnvironmentPostProcessor`가 소유한다. 아래 목록과 최종 검사에 없는 경로는 막히지 않는다(알려진 한계). 새 Hikari·pgjdbc 옵션이 생기면 목록과 최종 검사를 함께 고친다.
+- Flyway·Liquibase: 별도 연결 설정은 모든 속성원과 비밀 참조 키에서 거절한다. `enabled`는 최종 값이 `false`여야 한다. `application.yml`이 원래 가진 Flyway 키(locations, baseline-on-migrate, validate-on-migrate)는 연결을 만들지 않으므로 허용한다(RPL-636).
+- JPA: `spring.jpa.properties.*` 중 이름에 jdbc·connection·datasource가 있는 키는 거절한다. `application.yml`의 `hibernate.jdbc.time_zone`만 예외다(시각 변환 설정). 연결과 무관한 `hibernate.jdbc.batch_size` 같은 튜닝 키도 막히므로, 필요하면 근거와 함께 예외에 추가한다(RPL-636).
 - `spring.datasource.url`은 시작 때 확정한다. `sslmode=verify-full`과 `sslrootcert=/var/task/rds-ca.pem`을 채우고, 값이 없으면 추가한다.
 - 거절 대상: 더 약한 `sslmode`(disable·allow·prefer·require·verify-ca), 다른 `sslrootcert` 경로, `ssl`·`sslfactory`·`sslfactoryarg`·`sslhostnameverifier` 파라미터, 같은 TLS 파라미터의 중복, `jdbc:postgresql://`이 아닌 URL, URL 없음.
-- CA 파일: Lambda zip 루트의 `rds-ca.pem`만이다. 원본은 `docker/rds-ap-northeast-2-bundle.pem`(SHA-256 `913fb5b814f17af79d4c1622584a8d0ceddf5b0d76fe353d0c7d1186cdd6b229`)이며 ECS 이미지·bootJar에는 넣지 않는다. 새로 내려받은 파일이 아니라 저장소에 있던 파일이다.
+- CA 파일: Lambda zip 루트의 `rds-ca.pem`만이다. 원본은 `docker/rds-ap-northeast-2-bundle.pem`(SHA-256 `913fb5b814f17af79d4c1622584a8d0ceddf5b0d76fe353d0c7d1186cdd6b229`)이며 bootJar와 Lambda 이외의 산출물에는 `rds-ca.pem` 이름으로 넣지 않는다. ECS 이미지는 같은 번들을 `/etc/finance/rds-ca-bundle.pem`으로 둔다. 새로 내려받은 파일이 아니라 저장소에 있던 파일이다.
 - 시험 DB(Testcontainers PostgreSQL)는 `ssl=on`으로 띄우고, 시험 실행마다 임시 폴더에 만든 시험 CA로 `verify-full` 연결한다(저장소에 키를 두지 않는다). 시험 CA 경로는 코드 전용 시험 주입점(`trustedCaPathForTests`)으로만 바뀌며 환경변수로는 바꿀 수 없다. PR CI의 Lambda 시험 step이 이 구성으로 통과한다(검증 run 51370728670, 2026-12-23). DB 연결 우회 이름(Hikari의 jdbc-url·password·username·driver, data-source-properties의 ssl*, 최상위 driver-class-name·type·jndi·xa)은 모든 속성원과 비밀 참조 키에서 거절한다.
 
 ## DB 풀 설정 우선순위

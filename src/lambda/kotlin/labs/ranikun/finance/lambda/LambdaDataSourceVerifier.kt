@@ -5,21 +5,42 @@ import org.springframework.beans.factory.config.BeanPostProcessor
 import org.springframework.context.annotation.Bean
 import org.springframework.context.annotation.Configuration
 import org.springframework.context.annotation.Profile
-import org.springframework.core.env.Environment
 
 /**
- * 만들어진 HikariDataSource를 연결 전에 한 번 더 검사한다(RPL-637 검수, 목록 검사의 빈틈을 막는 최종 단계).
- * 목록 검사(이름·URL)를 통과한 뒤에도 다음이 남아 있으면 시작을 멈춘다. 연결은 하지 않는다.
- * - 실제 JDBC 주소가 확정된 주소(`spring.datasource.url`)와 정확히 같아야 한다.
- * - dataSourceClassName·dataSourceJNDI는 비어 있어야 한다(다른 DataSource 경로 차단).
+ * 만들어진 HikariDataSource를 연결 전에 다시 검사한다(RPL-637 검수, 목록 검사의 빈틈을 막는 최종 단계).
+ * 환경 값과 비교하지 않고 Hikari가 실제로 가진 주소를 직접 검사한다. 연결은 하지 않는다.
+ * - 주소에 플레이스홀더·이스케이프 문자가 없고 `jdbc:postgresql://`로 시작해야 한다.
+ * - `sslmode=verify-full`이 정확히 1개, `sslrootcert`가 정확히 1개이며 CA 경로가 고정 경로와 같아야 한다.
+ * - ssl·sslfactory·socketFactory 계열 우회 파라미터가 없어야 한다.
+ * - dataSourceClassName·dataSourceJNDI는 비어 있어야 한다.
  * - dataSourceProperties에 ssl*·socketFactory*·password·user·username·url이 없어야 한다.
  * 오류 문구에는 속성 이름만 남긴다. 주소·값은 남기지 않는다.
  */
 object LambdaDataSourceVerifier {
 
-    fun verifyBuilt(hikari: HikariDataSource, expectedUrl: String?) {
-        if (expectedUrl == null || hikari.jdbcUrl != expectedUrl) {
-            fail("connection URL", "differs from the fixed TLS setting")
+    fun verifyBuilt(hikari: HikariDataSource, caPath: String) {
+        val url = hikari.jdbcUrl
+        if (url == null || !url.startsWith(ProtectedValueEnvironmentPostProcessor.JDBC_PREFIX)) {
+            fail("connection URL", "must be a jdbc:postgresql URL")
+        }
+        if (url.any { it == '$' || it == '{' || it == '}' || it == '\\' }) {
+            fail("connection URL", "contains placeholder or escape syntax")
+        }
+        val params = url.substringAfter('?', "").split('&').filter { it.isNotEmpty() }
+        val names = params.map { it.substringBefore('=').lowercase() }
+        val sslModes = params.filter { it.substringBefore('=').lowercase() == "sslmode" }.map { it.substringAfter('=', "") }
+        val rootCerts = params.filter { it.substringBefore('=').lowercase() == "sslrootcert" }.map { it.substringAfter('=', "") }
+        if (sslModes != listOf(ProtectedValueEnvironmentPostProcessor.SSL_MODE)) {
+            fail("connection URL", "sslmode must be exactly one verify-full")
+        }
+        if (rootCerts != listOf(caPath)) fail("connection URL", "sslrootcert must be the bundled RDS CA")
+        for (name in names) {
+            val isAllowed = name == "sslmode" || name == "sslrootcert"
+            if (!isAllowed && (ProtectedValueEnvironmentPostProcessor.isBypassUrlParam(name) ||
+                    name.startsWith("ssl") || name.startsWith("socketfactory"))
+            ) {
+                fail("connection URL", "contains an SSL or socket override parameter")
+            }
         }
         if (!hikari.dataSourceClassName.isNullOrBlank()) fail("dataSourceClassName", "must be empty")
         if (!hikari.dataSourceJNDI.isNullOrBlank()) fail("dataSourceJNDI", "must be empty")
@@ -44,10 +65,10 @@ class LambdaDataSourceConfiguration {
     companion object {
         @Bean
         @JvmStatic
-        fun lambdaDataSourceVerifier(environment: Environment): BeanPostProcessor = object : BeanPostProcessor {
+        fun lambdaDataSourceVerifier(): BeanPostProcessor = object : BeanPostProcessor {
             override fun postProcessAfterInitialization(bean: Any, beanName: String): Any? {
                 if (bean is HikariDataSource) {
-                    LambdaDataSourceVerifier.verifyBuilt(bean, environment.getProperty(ProtectedValueEnvironmentPostProcessor.DB_URL_PROPERTY))
+                    LambdaDataSourceVerifier.verifyBuilt(bean, ProtectedValueEnvironmentPostProcessor.runtimeCaPath())
                 }
                 return bean
             }

@@ -86,6 +86,7 @@ dependencies {
 	// RPL-637: Lambda 시작 시 비밀값을 Secrets Manager에서 읽는다. main·bootJar·Docker 이미지에는 들어가지 않는다.
 	lambdaImplementation(platform("software.amazon.awssdk:bom:2.60.3"))
 	lambdaImplementation("software.amazon.awssdk:secretsmanager")
+	lambdaImplementation("software.amazon.awssdk:ssm")
 }
 
 val lambdaTest: SourceSet by sourceSets.creating {

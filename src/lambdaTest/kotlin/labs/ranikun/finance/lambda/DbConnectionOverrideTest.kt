@@ -4,8 +4,11 @@ import org.assertj.core.api.Assertions.assertThat
 import org.assertj.core.api.Assertions.assertThatThrownBy
 import org.junit.jupiter.api.Test
 import org.springframework.boot.SpringApplication
+import org.springframework.boot.context.config.ConfigDataEnvironmentPostProcessor
+import org.springframework.boot.support.SpringApplicationJsonEnvironmentPostProcessor
 import org.springframework.core.env.MapPropertySource
 import org.springframework.core.env.StandardEnvironment
+import org.springframework.core.env.SystemEnvironmentPropertySource
 import java.time.Duration
 
 /**
@@ -114,6 +117,131 @@ class DbConnectionOverrideTest {
         )
     }
 
+    /** 접속 주소의 이스케이프된 자리표시는 검사 뒤 다시 풀려 우회가 된다. 시작 때 거절한다(RPL-637 F1). */
+    @Test
+    fun escapedPlaceholderInDbUrlIsRejected() {
+        assertRejects(
+            mapOf("spring.datasource.url" to "jdbc:postgresql://db.example.internal:5432/finance?x=\\\${EVIL}"),
+            "placeholder or escape",
+        )
+    }
+
+    /** 비밀 값에 `${`가 있으면 Spring이 다시 풀 수 있으므로 값 자체는 쓰지 않고 속성 이름만 남기고 거절한다(RPL-637 F4). */
+    @Test
+    fun placeholderInSecretValueIsRejectedByNameOnly() {
+        val env = lambdaEnvironment(emptyMap())
+        val reader = SecretStringReader { arn, _, _ ->
+            when (arn) {
+                arnTrusted -> "fixture-${'$'}{EVIL}-0123456789-abcdefghij"
+                arnDb -> """{"password":"$dbPassword"}"""
+                else -> null
+            }
+        }
+        assertThatThrownBy {
+            ProtectedValueEnvironmentPostProcessor(readerFactory = { reader }, totalBudget = Duration.ofSeconds(5))
+                .postProcessEnvironment(env, SpringApplication())
+        }
+            .isInstanceOf(ProtectedValueException::class.java)
+            .hasMessageContaining("finance.auth.trusted-context.service-secret")
+            .hasMessageContaining("placeholder syntax")
+            .hasMessageNotContaining("EVIL")
+            .hasMessageNotContaining("fixture")
+    }
+
+    /** Flyway·Liquibase로 별도 연결이나 마이그레이션을 켤 수 없다(RPL-637 F2). */
+    @Test
+    fun flywayEnabledTrueIsRejected() {
+        assertRejects(mapOf("SPRING_FLYWAY_ENABLED" to "true"), "SPRING_FLYWAY_ENABLED")
+    }
+
+    @Test
+    fun flywayUrlAndLiquibaseUrlAreRejected() {
+        assertRejects(mapOf("spring.flyway.url" to "jdbc:postgresql://db.example.internal:5432/finance?sslmode=disable"), "spring.flyway.url")
+        assertRejects(mapOf("SPRING_LIQUIBASE_URL" to "jdbc:postgresql://db.example.internal:5432/finance"), "SPRING_LIQUIBASE_URL")
+    }
+
+    @Test
+    fun disabledFlywayAndLiquibaseSwitchesStillPass() {
+        val env = lambdaEnvironment(mapOf("spring.flyway.enabled" to "false", "spring.liquibase.enabled" to "false"))
+        run(env)
+        assertThat(env.getProperty("spring.datasource.url")).isEqualTo(
+            "$plainUrl?sslmode=verify-full&sslrootcert=/var/task/rds-ca.pem",
+        )
+    }
+
+    /**
+     * 실제로 묶인 application.yml·application-lambda.yml을 Spring Boot 설정 로더로 읽어 시작 검사가 통과하는지 본다(RPL-636).
+     * 속성 출처 이름을 흉내 내지 않는다. 앱 기본값이 거절 목록에 걸리면 이 시험이 실패한다.
+     */
+    @Test
+    fun packagedConfigurationPassesStartupCheck() {
+        val env = packagedEnvironment()
+        // 전제: 두 파일이 모두 읽혔고, 공통 설정의 기본값 true를 lambda 설정이 끈다.
+        assertThat(env.propertySources.mapNotNull { it.getProperty("spring.flyway.enabled")?.toString() })
+            .contains("true", "false")
+        assertThat(env.getProperty("spring.jpa.properties.hibernate.jdbc.time_zone")).isEqualTo("UTC")
+
+        run(env)
+
+        assertThat(env.getProperty("spring.flyway.enabled")).isEqualTo("false")
+        assertThat(env.getProperty("spring.datasource.url")).isEqualTo(
+            "$plainUrl?sslmode=verify-full&sslrootcert=/var/task/rds-ca.pem",
+        )
+    }
+
+    /** 묶인 설정 위에 실제 외부 입력 경로로 Flyway를 켜거나 별도 연결을 넣으면 거절한다. */
+    @Test
+    fun externalFlywayOverridesOnPackagedConfigurationAreRejected() {
+        val otherUrl = "jdbc:postgresql://db.example.internal:5432/finance?sslmode=disable"
+        assertRejectsEnv(packagedEnvironment(environmentVariables = mapOf("SPRING_FLYWAY_ENABLED" to "true")), "SPRING_FLYWAY_ENABLED")
+        assertRejectsEnv(packagedEnvironment(environmentVariables = mapOf("SPRING_FLYWAY_URL" to otherUrl)), "SPRING_FLYWAY_URL")
+        assertRejectsEnv(packagedEnvironment(systemProperties = mapOf("spring.flyway.enabled" to "true")), "spring.flyway.enabled")
+        assertRejectsEnv(packagedEnvironment(systemProperties = mapOf("spring.flyway.url" to otherUrl)), "spring.flyway.url")
+        for ((json, name) in mapOf(
+            """{"spring":{"flyway":{"enabled":true}}}""" to "spring.flyway.enabled",
+            """{"spring":{"flyway":{"url":"$otherUrl"}}}""" to "spring.flyway.url",
+        )) {
+            assertRejectsEnv(packagedEnvironment(environmentVariables = mapOf("SPRING_APPLICATION_JSON" to json)), name)
+        }
+    }
+
+    /** 별도 연결 키는 출처와 무관하게 거절한다. 설정 파일처럼 보이는 출처 이름도 예외가 아니다. */
+    @Test
+    fun separateConnectionKeysAreRejectedFromAnySource() {
+        for (name in listOf("spring.flyway.url", "spring.flyway.user", "spring.flyway.password", "spring.flyway.driver-class-name",
+            "spring.flyway.init-sqls", "spring.liquibase.url", "spring.liquibase.enabled")) {
+            val env = lambdaEnvironment(mapOf(name to "true"), source = "applicationConfig: [classpath:/application.yml]")
+            assertRejectsEnv(env, name)
+        }
+    }
+
+    /** JPA 속성으로 앱 DataSource와 다른 연결을 만들 수 없다. */
+    @Test
+    fun jpaConnectionPropertiesAreRejected() {
+        for (name in listOf(
+            "spring.jpa.properties.jakarta.persistence.jdbc.url",
+            "spring.jpa.properties.javax.persistence.jdbc.password",
+            "spring.jpa.properties.jakarta.persistence.nonJtaDataSource",
+            "spring.jpa.properties.hibernate.connection.url",
+            "spring.jpa.properties.hibernate.connection.provider_class",
+            "spring.jpa.properties[hibernate.connection.datasource]",
+            "SPRING_JPA_PROPERTIES_HIBERNATE_CONNECTION_URL",
+            "spring.jpa.properties.hibernate.jdbc.time_zone.url",
+        )) {
+            assertRejects(mapOf(name to "PLAIN-VALUE-XYZ"), name)
+        }
+    }
+
+    /** 비밀 참조로도 Flyway·Liquibase·JPA 연결을 넣을 수 없다. */
+    @Test
+    fun secretReferenceNamingMigrationOrJpaConnectionIsRejected() {
+        for (name in listOf("spring.flyway.enabled", "spring.flyway.url", "spring.liquibase.url",
+            "spring.jpa.properties.jakarta.persistence.jdbc.url")) {
+            val refs = defaultRefs.dropLast(1) + ""","$name":"$arnDb#password"}"""
+            assertRejects(emptyMap(), name, refs = refs)
+        }
+    }
+
     // ----- helpers ---------------------------------------------------------------------------
 
     private fun assertRejects(extra: Map<String, Any>, nameInMessage: String, refs: String = defaultRefs) {
@@ -144,6 +272,30 @@ class DbConnectionOverrideTest {
         } finally {
             ProtectedValueEnvironmentPostProcessor.readerOverride = null
         }
+    }
+
+    /** 실제 Boot 순서(환경변수·시스템 속성 → SPRING_APPLICATION_JSON → 설정 파일)로 lambda 환경을 만든다. */
+    private fun packagedEnvironment(
+        environmentVariables: Map<String, Any> = emptyMap(),
+        systemProperties: Map<String, Any> = emptyMap(),
+    ): StandardEnvironment {
+        val env = StandardEnvironment()
+        val variables = mapOf<String, Any>(
+            ProtectedValueEnvironmentPostProcessor.REFS_VARIABLE to defaultRefs,
+            "FINANCE_DB_URL" to plainUrl,
+            "FINANCE_DB_USERNAME" to "fixture-user",
+        ) + environmentVariables
+        env.propertySources.replace(
+            StandardEnvironment.SYSTEM_ENVIRONMENT_PROPERTY_SOURCE_NAME,
+            SystemEnvironmentPropertySource(StandardEnvironment.SYSTEM_ENVIRONMENT_PROPERTY_SOURCE_NAME, variables),
+        )
+        env.propertySources.replace(
+            StandardEnvironment.SYSTEM_PROPERTIES_PROPERTY_SOURCE_NAME,
+            MapPropertySource(StandardEnvironment.SYSTEM_PROPERTIES_PROPERTY_SOURCE_NAME, systemProperties),
+        )
+        SpringApplicationJsonEnvironmentPostProcessor().postProcessEnvironment(env, SpringApplication())
+        ConfigDataEnvironmentPostProcessor.applyTo(env, null, null, listOf("lambda"))
+        return env
     }
 
     private fun lambdaEnvironment(
