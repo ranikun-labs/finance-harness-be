@@ -78,22 +78,15 @@ class AwsSecretStringReader : SecretStringReader {
  * SSM Parameter Store 구현(GetParameters, WithDecryption=true). 엔드포인트는 고정하지 않는다.
  * IPv6·듀얼스택은 SDK 표준 설정(AWS_USE_DUALSTACK_ENDPOINT 등)을 따른다.
  */
-class AwsSecureParameterReader : SecureParameterReader {
+class AwsSecureParameterReader(
+    /** 리전별 클라이언트를 만드는 지점. 운영은 기본값을 쓰고, 시험만 가짜 클라이언트를 넣는다. */
+    private val clientFactory: (String) -> SsmClient = ::buildSsmClient,
+) : SecureParameterReader {
 
     private val clients = ConcurrentHashMap<String, SsmClient>()
 
     override fun read(arns: List<String>, region: String, timeout: Duration): SsmBatchResult {
-        val client = clients.computeIfAbsent(region) { regionName ->
-            SsmClient.builder()
-                .region(Region.of(regionName))
-                .overrideConfiguration(
-                    ClientOverrideConfiguration.builder()
-                        .apiCallTimeout(Duration.ofSeconds(5))
-                        .apiCallAttemptTimeout(Duration.ofSeconds(2))
-                        .build(),
-                )
-                .build()
-        }
+        val client = clients.computeIfAbsent(region) { regionName -> clientFactory(regionName) }
         val attempt = if (timeout < ATTEMPT_LIMIT) timeout else ATTEMPT_LIMIT
         val response = client.getParameters { request ->
             request.names(arns)
@@ -118,3 +111,15 @@ class AwsSecureParameterReader : SecureParameterReader {
         val ATTEMPT_LIMIT: Duration = Duration.ofSeconds(2)
     }
 }
+
+/** 운영 SSM 클라이언트. 호출 제한 5초, 시도 제한 2초(읽기 호출마다 남은 시간으로 다시 좁힌다). */
+private fun buildSsmClient(regionName: String): SsmClient =
+    SsmClient.builder()
+        .region(Region.of(regionName))
+        .overrideConfiguration(
+            ClientOverrideConfiguration.builder()
+                .apiCallTimeout(Duration.ofSeconds(5))
+                .apiCallAttemptTimeout(Duration.ofSeconds(2))
+                .build(),
+        )
+        .build()
