@@ -44,8 +44,7 @@ class ProtectedValueEnvironmentPostProcessor(
 
         val dbUrl = normalizedDbUrl(environment)
 
-        val rawRefs = environment.getProperty(REFS_VARIABLE)
-            ?: fail(REFS_VARIABLE, "missing")
+        val rawRefs = refsText(environment)
         val refs = parseRefs(rawRefs)
         for (required in REQUIRED_PROPERTIES) {
             if (required !in refs) fail(required, "not declared in $REFS_VARIABLE")
@@ -91,6 +90,23 @@ class ProtectedValueEnvironmentPostProcessor(
 
         values[DB_URL_PROPERTY] = dbUrl
         environment.propertySources.addFirst(MapPropertySource(SOURCE_NAME, values.toMap()))
+    }
+
+    /**
+     * 참조 JSON 원문을 읽는다. `${X}`를 풀 수 없으면 Spring 예외 문구에 원문(ARN)이 들어가므로 그 예외를 쓰지 않는다.
+     * 원문에서 변수 이름만 찾아 남기고, 원인 예외는 연결하지 않는다.
+     */
+    private fun refsText(environment: ConfigurableEnvironment): String {
+        try {
+            return environment.getProperty(REFS_VARIABLE) ?: fail(REFS_VARIABLE, "missing")
+        } catch (_: IllegalArgumentException) {
+            val raw = environment.propertySources.firstNotNullOfOrNull { it.getProperty(REFS_VARIABLE) as? String }
+            val names = raw?.let { text ->
+                PLACEHOLDER_NAME.findAll(text).map { it.groupValues[1] }.filter { VARIABLE_NAME.matches(it) }.toList()
+            }.orEmpty()
+            val detail = if (names.isEmpty()) "unresolved placeholder" else "unresolved placeholder ${names.joinToString(", ")}"
+            fail(REFS_VARIABLE, detail)
+        }
     }
 
     private fun readSsmParameters(
@@ -200,6 +216,7 @@ class ProtectedValueEnvironmentPostProcessor(
         val names = params.map { it.substringBefore('=').lowercase() }
 
         if (names.any { it in SSL_BYPASS_PARAMS }) fail(DB_URL_PROPERTY, "SSL override parameter is not allowed")
+        if (names.any { it in DB_ADDRESS_BYPASS_PARAMS }) fail(DB_URL_PROPERTY, "connection address override parameter is not allowed")
         if (SSL_PARAMS.any { name -> names.count { it == name } > 1 }) {
             fail(DB_URL_PROPERTY, "duplicate SSL parameter")
         }
@@ -237,6 +254,8 @@ class ProtectedValueEnvironmentPostProcessor(
         val refs = LinkedHashMap<String, Ref>()
         for (entry in root.properties()) {
             val property = entry.key
+            // 속성 이름 형식이 아니면 키를 출력하지 않고 거절한다.
+            if (!PROPERTY_NAME.matches(property)) fail(REFS_VARIABLE, "key is not a property name")
             val value = entry.value
             if (!value.isString) fail(property, "reference must be a string")
             refs[property] = parseRef(property, value.asString())
@@ -287,6 +306,16 @@ class ProtectedValueEnvironmentPostProcessor(
         private val SSL_BYPASS_PARAMS = setOf(
             "ssl", "sslfactory", "sslfactoryarg", "sslhostnameverifier", "socketfactory", "socketfactoryarg",
         )
+
+        /** 연결 주소를 다른 경로로 돌리는 파라미터. gssEncMode는 암호화 협상을, service는 pg_service 파일의 주소·TLS 설정을 바꾼다. */
+        private val DB_ADDRESS_BYPASS_PARAMS = setOf("gssencmode", "service")
+
+        /** Spring 속성 이름 형식. 키 원문은 출력하지 않고 형식만 본다. */
+        private val PROPERTY_NAME = Regex("""[A-Za-z][A-Za-z0-9]*(?:[.-][A-Za-z0-9]+)*""")
+
+        /** `${X}` 또는 `${X:기본값}`에서 X를 꺼낸다. */
+        private val PLACEHOLDER_NAME = Regex("""\$\{([^}:]+)""")
+        private val VARIABLE_NAME = Regex("""[A-Za-z_][A-Za-z0-9_.-]*""")
         private val PLACEHOLDER_CHARS = setOf('$', '{', '}', '\\')
         private const val PLACEHOLDER_OPEN = "\${"
 
@@ -318,7 +347,7 @@ class ProtectedValueEnvironmentPostProcessor(
         private val DATA_SOURCE_PROPERTIES_FORBIDDEN = setOf("password", "user", "username", "url")
 
         /** Spring DataSource 최상위에서 다른 드라이버·구현·JNDI로 바꾸는 이름. */
-        private val TOP_LEVEL_FORBIDDEN = setOf("driverclassname", "type", "jndiname")
+        private val TOP_LEVEL_FORBIDDEN = setOf("driverclassname", "type", "jndiname", "connectionfetch")
 
         /**
          * 이름이 DB 연결을 바꾸는지 판정한다. 점·하이픈·밑줄 차이와 대소문자를 무시한다.
@@ -336,7 +365,7 @@ class ProtectedValueEnvironmentPostProcessor(
             val rest = key.removePrefix(DATASOURCE_KEY)
             if (rest.startsWith(HIKARI_KEY)) {
                 val hikari = rest.removePrefix(HIKARI_KEY)
-                if (hikari in HIKARI_FORBIDDEN) return true
+                if (hikari in HIKARI_FORBIDDEN || hikari.startsWith("credentials")) return true
                 if (hikari.startsWith(DATA_SOURCE_PROPERTIES_KEY)) {
                     val tail = hikari.removePrefix(DATA_SOURCE_PROPERTIES_KEY)
                     return tail.startsWith("ssl") || tail.startsWith("socketfactory") || tail in DATA_SOURCE_PROPERTIES_FORBIDDEN
@@ -360,7 +389,8 @@ class ProtectedValueEnvironmentPostProcessor(
         }
 
         /** 연결 주소에서 TLS를 바꿀 수 있는 파라미터인지. 최종 검사도 같은 목록을 쓴다. */
-        internal fun isBypassUrlParam(lowerName: String): Boolean = lowerName in SSL_BYPASS_PARAMS
+        internal fun isBypassUrlParam(lowerName: String): Boolean =
+            lowerName in SSL_BYPASS_PARAMS || lowerName in DB_ADDRESS_BYPASS_PARAMS
 
         /** 최종 검사가 기대하는 CA 경로(운영은 zip 루트, 시험은 주입된 경로). */
         internal fun runtimeCaPath(): String = trustedCaPathForTests ?: LAMBDA_RDS_CA_PATH

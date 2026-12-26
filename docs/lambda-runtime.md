@@ -56,13 +56,13 @@ ECS 배포는 그대로 두고, 같은 코드를 AWS Lambda에서 실행할 수 
 
 ## DB 연결 TLS와 프로필 (RPL-637 후속)
 - 프로필: `lambda`는 `dev`·`local`·`test`와 함께 활성화되면 시작을 거절한다(`ProtectedValueEnvironmentPostProcessor`, 비밀 읽기보다 먼저 확인).
-- 최종 검사: 만들어진 HikariDataSource는 연결 전에 `LambdaDataSourceVerifier`가 한 번 더 본다. 실제 주소가 확정 주소와 정확히 같아야 하고, dataSourceClassName·JNDI가 비어야 하며, dataSourceProperties에 ssl*·socketFactory*·password·user·username·url이 없어야 한다. 어기면 시작을 멈춘다.
+- 최종 검사: 시작 때 만들어진 DataSource 빈마다 `LambdaDataSourceVerifier`가 연결 전에 한 번 더 본다. `spring.datasource.connection-fetch=lazy` 등으로 Boot이 DataSource를 프록시로 감싸도, 프록시가 감싼 HikariDataSource를 `isWrapperFor`·`unwrap`으로 찾아 그 Hikari를 검사한다. 빈 종류나 BPP 실행 순서에는 기대지 않는다. Hikari를 찾지 못하는 DataSource는 연결 전에 거절한다. 검사 내용: 실제 주소가 확정 주소와 정확히 같아야 하고, dataSourceClassName·JNDI가 비어야 하며, dataSourceProperties에 ssl*·socketFactory*·password·user·username·url이 없어야 한다. 어기면 시작을 멈춘다. 오류 문구에는 속성 이름만 남는다.
 - 비밀 값에 `${`가 있으면 Spring이 다시 풀 수 있으므로 시작을 거절한다(속성 이름만 남긴다). DB 접속 주소에 `$`·`{`·`}`·`\`가 있어도 거절한다.
 - 시작 때 확정하는 연결 값과 우회 차단 목록은 `ProtectedValueEnvironmentPostProcessor`가 소유한다. 아래 목록과 최종 검사에 없는 경로는 막히지 않는다(알려진 한계). 새 Hikari·pgjdbc 옵션이 생기면 목록과 최종 검사를 함께 고친다.
 - Flyway·Liquibase: 별도 연결 설정은 모든 속성원과 비밀 참조 키에서 거절한다. `enabled`는 최종 값이 `false`여야 한다. `application.yml`이 원래 가진 Flyway 키(locations, baseline-on-migrate, validate-on-migrate)는 연결을 만들지 않으므로 허용한다(RPL-636).
 - JPA: `spring.jpa.properties.*` 중 이름에 jdbc·connection·datasource가 있는 키는 거절한다. `application.yml`의 `hibernate.jdbc.time_zone`만 예외다(시각 변환 설정). 연결과 무관한 `hibernate.jdbc.batch_size` 같은 튜닝 키도 막히므로, 필요하면 근거와 함께 예외에 추가한다(RPL-636).
 - `spring.datasource.url`은 시작 때 확정한다. `sslmode=verify-full`과 `sslrootcert=/var/task/rds-ca.pem`을 채우고, 값이 없으면 추가한다.
-- 거절 대상: 더 약한 `sslmode`(disable·allow·prefer·require·verify-ca), 다른 `sslrootcert` 경로, `ssl`·`sslfactory`·`sslfactoryarg`·`sslhostnameverifier` 파라미터, 같은 TLS 파라미터의 중복, `jdbc:postgresql://`이 아닌 URL, URL 없음.
+- 거절 대상: 더 약한 `sslmode`(disable·allow·prefer·require·verify-ca), 다른 `sslrootcert` 경로, `ssl`·`sslfactory`·`sslfactoryarg`·`sslhostnameverifier`·`socketFactory`(·`Arg`) 파라미터, 연결 주소를 바꾸는 `gssEncMode`·`service` 파라미터, 같은 TLS 파라미터의 중복, Hikari `credentials.*`·`credentials-provider-class-name`, `spring.datasource.connection-fetch`(프록시로 검사를 우회하므로 이름 자체를 거절), `jdbc:postgresql://`이 아닌 URL, URL 없음.
 - CA 파일: Lambda zip 루트의 `rds-ca.pem`만이다. 원본은 `docker/rds-ap-northeast-2-bundle.pem`(SHA-256 `913fb5b814f17af79d4c1622584a8d0ceddf5b0d76fe353d0c7d1186cdd6b229`)이며 bootJar와 Lambda 이외의 산출물에는 `rds-ca.pem` 이름으로 넣지 않는다. ECS 이미지는 같은 번들을 `/etc/finance/rds-ca-bundle.pem`으로 둔다. 새로 내려받은 파일이 아니라 저장소에 있던 파일이다.
 - 시험 DB(Testcontainers PostgreSQL)는 `ssl=on`으로 띄우고, 시험 실행마다 임시 폴더에 만든 시험 CA로 `verify-full` 연결한다(저장소에 키를 두지 않는다). 시험 CA 경로는 코드 전용 시험 주입점(`trustedCaPathForTests`)으로만 바뀌며 환경변수로는 바꿀 수 없다. PR CI의 Lambda 시험 step이 이 구성으로 통과한다(검증 run 51370728670, 2026-12-23). DB 연결 우회 이름(Hikari의 jdbc-url·password·username·driver, data-source-properties의 ssl*, 최상위 driver-class-name·type·jndi·xa)은 모든 속성원과 비밀 참조 키에서 거절한다.
 
