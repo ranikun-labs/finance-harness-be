@@ -71,7 +71,8 @@ jobs:
     permissions:
       contents: read
       id-token: write
-    uses: ranikun-labs/platform-infra/.github/workflows/dev-ecs-release.yml@ee4c93c21a3df7d63517c1cb931fd3b917f106f0
+    # RPL-249: ee4c93c는 DB_APPLIED_SHA_FINANCE가 비면 배포를 건너뛰고 성공으로 끝났다. ff5e5c6은 같은 경우를 실패로 끝내고 deploy_outcome을 준다.
+    uses: ranikun-labs/platform-infra/.github/workflows/dev-ecs-release.yml@ff5e5c66fe1a7d96fb083129b016e13ff9042064
     with:
       service: finance
       dockerfile: Dockerfile
@@ -82,6 +83,6 @@ jobs:
       # Manual dispatch stays unchecked so reruns and rollbacks are not blocked by a newer tip.
       deploy_ref: ${{ github.event_name == 'push' && 'dev' || '' }}
       # Flyway migrations under this path gate deploys. The operator-confirmed applied SHA
-      # lives in the repository variable DB_APPLIED_SHA_FINANCE; unset means every deploy is skipped.
+      # lives in the repository variable DB_APPLIED_SHA_FINANCE; unset blocks the deploy and fails the release run (RPL-249).
       migration_path_regex: '^src/main/resources/db/migration/'
       db_applied_sha: ${{ vars.DB_APPLIED_SHA_FINANCE }}
