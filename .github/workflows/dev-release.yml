@@ -26,25 +26,46 @@ jobs:
     timeout-minutes: 5
     environment: dev-finance-auto-release
     permissions: {}
+    outputs:
+      enabled: ${{ steps.decide.outputs.enabled }}
     steps:
-      - name: Require explicit DEV activation and readiness
+      - name: Decide automatic release (off is not a failure)
+        id: decide
         env:
           AUTO_RELEASE_ENABLED: ${{ vars.FINANCE_DEV_AUTO_RELEASE_ENABLED }}
           OIDC_READY: ${{ vars.FINANCE_DEV_OIDC_READY }}
           MIGRATION_CONTRACT_READY: ${{ vars.FINANCE_DEV_MIGRATION_CONTRACT_READY }}
         run: |
           set -euo pipefail
-          [[ "$AUTO_RELEASE_ENABLED" == 'true' && "$OIDC_READY" == 'true' && "$MIGRATION_CONTRACT_READY" == 'true' ]] || {
-            echo 'DEV automatic release is disabled or readiness has not been confirmed.' >&2
+          # 비었거나 false면 자동 배포를 의도적으로 끈 상태다. 실행은 실패가 아니고 배포도 하지 않는다.
+          case "$AUTO_RELEASE_ENABLED" in
+            ''|false)
+              echo 'enabled=false' >> "$GITHUB_OUTPUT"
+              echo '자동 배포 꺼짐: 배포하지 않음 (FINANCE_DEV_AUTO_RELEASE_ENABLED가 true가 아님). 이미지 게시와 DEV 배포는 건너뛴다.' >> "$GITHUB_STEP_SUMMARY"
+              exit 0
+              ;;
+            true)
+              ;;
+            *)
+              # true·false 외의 값은 오타로 보고 실패시킨다.
+              echo 'FINANCE_DEV_AUTO_RELEASE_ENABLED 값이 true 또는 false가 아니다. 실행을 실패로 끝낸다.' >&2
+              exit 1
+              ;;
+          esac
+          [[ "$OIDC_READY" == 'true' && "$MIGRATION_CONTRACT_READY" == 'true' ]] || {
+            echo 'DEV automatic release is enabled but readiness (OIDC_READY, MIGRATION_CONTRACT_READY) has not been confirmed.' >&2
             exit 1
           }
+          echo 'enabled=true' >> "$GITHUB_OUTPUT"
+          echo '자동 배포 켜짐: 테스트 후 DEV 배포를 진행한다.' >> "$GITHUB_STEP_SUMMARY"
 
   test:
     needs: auto-release-gate
     if: >-
       always() && github.repository == 'ranikun-labs/finance-harness-be' &&
       ((github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/dev') ||
-       (github.event_name == 'push' && github.ref == 'refs/heads/dev' && needs.auto-release-gate.result == 'success'))
+       (github.event_name == 'push' && github.ref == 'refs/heads/dev' &&
+        needs.auto-release-gate.result == 'success' && needs.auto-release-gate.outputs.enabled == 'true'))
     runs-on: ubuntu-latest
     timeout-minutes: 35
     permissions:
